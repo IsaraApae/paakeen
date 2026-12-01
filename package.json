@@ -15,7 +15,7 @@
     "seed": "node seed.mjs"
   },
   "devDependencies": {
-    "wrangler": "^4.158.0"
+    "wrangler": "^4.169.0"
   },
   "allowScripts": {
     "esbuild": true,
