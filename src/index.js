@@ -419,7 +419,7 @@ const pill = (label, textColour, bg, action) => ({type: 'box', layout: 'vertical
 const mainButton = action => ({...pill(action.label, '#FFFFFF', undefined, action), background: {type: 'linearGradient', angle: '135deg', startColor: TINT[0], endColor: TINT[1]}});
 const plainButton = (action, colour = INK) => pill(action.label, colour, FILL, action);
 // the characters in the cards: public/chars/<name>.png, stickers from shiba's "silly hamsters" set, used with permission
-const CHAR_VERSION = 2;  // bump when the pictures change: LINE caches images by address
+const CHAR_VERSION = 3;  // bump when the pictures change: LINE caches images by address
 const character = (origin, name, size) => ({type: 'image', url: `${origin}/chars/${name}.png?v=${CHAR_VERSION}`, size, aspectRatio: '1:1', aspectMode: 'fit', flex: 0});
 // A card's top line, as on every card: its title, a grey line under it, and the hamster on the right.
 // mark: an optional round badge before the title, like the app's ✓ button
@@ -464,7 +464,7 @@ function savedCard(origin, s, e, editUrl) {
   return {
     type: 'bubble', size: 'kilo',
     body: {type: 'box', layout: 'vertical', spacing: 'lg', paddingAll: '20px', backgroundColor: '#FFFFFF', contents: [
-      cardHead(out ? 'จดรายจ่ายแล้ว' : 'จดรายรับแล้ว', thaiDt(e.ts), character(origin, out ? 'write' : 'coins', '60px'), tick(out)),
+      cardHead(out ? 'จดรายจ่ายแล้ว' : 'จดรายรับแล้ว', thaiDt(e.ts), character(origin, !out ? 'coins' : e.amount >= 1000 ? 'shocked' : 'write', '60px'), tick(out)),
       bigAmount(s, e.amount, colour),
       {type: 'box', layout: 'horizontal', spacing: 'md', alignItems: 'center', backgroundColor: FILL, cornerRadius: 'lg', paddingAll: '12px', contents: [
         badge(e.colour || '#A9A9B0', catEmoji(e.category, e.emoji), '36px'),
@@ -542,7 +542,7 @@ async function summaryMsg(env, origin, u) {
     ...(spent.length ? [heading('รายจ่ายตามหมวด'), ...catRows(s, cats, total('expense'), spent)] : []),
   ];
   return flex(`สรุปรอบนี้ เหลือเก็บ ${money(s, left)}`, [bubble('สรุปรอบนี้', `ตั้งแต่ ${+start.slice(8)} ${TH_MONTHS[start.slice(5, 7) - 1]}`, body,
-    [{type: 'uri', label: 'เปิดแอป', uri: await appUrl(env, origin, u.id)}, {type: 'postback', label: 'รายงาน', data: 'report', displayText: 'รายงาน'}], character(origin, 'chart', '72px'))]);
+    [{type: 'uri', label: 'เปิดแอป', uri: await appUrl(env, origin, u.id)}, {type: 'postback', label: 'รายงาน', data: 'report', displayText: 'รายงาน'}], character(origin, left < 0 ? 'meh' : 'chart', '72px'))]);
 }
 
 const hasEntries = async (env, u, c) => !!await q(env, 'SELECT 1 FROM entries WHERE user_id = ? AND ts >= ? AND ts < ?', u.id, c.from, addDays(c.to, 1)).first();
@@ -629,12 +629,13 @@ async function askName(env, origin, u, p) {
 }
 // The four questions about a slip or bank alert look different, so one can't be taken for another at a glance: each has
 // its own coloured badge and a title saying what is asked. [colour (from the category colours), emoji, title]
+// badge colour, badge emoji, title, and the hamster asking (public/chars), each in its own mood
 const ASK = {
-  shop: ['#86B2DE', '🏪', 'ชื่อร้านไม่ชัด'],  // the payee's name doesn't say what the place is
-  item: ['#7FC4BD', '✏️', 'ค่าอะไรจ๊ะ?'],  // there is no name at all
-  category: ['#E8AC72', '🏷️', 'หมวดไหนดี?'],  // it would otherwise stay in อื่นๆ
-  share: ['#9F9DDA', '👥', 'แบ่งจ่ายไหม?'],  // a big payment may have covered friends too
-  bill: ['#E8AC72', '🧾', 'รอบิลก่อนนะ'],  // a big payment: waiting for the bill split for it
+  shop: ['#86B2DE', '🏪', 'ชื่อร้านไม่ชัด', 'ask'],  // the payee's name doesn't say what the place is: suspicious
+  item: ['#7FC4BD', '✏️', 'ค่าอะไรจ๊ะ?', 'cheeky'],  // there is no name at all: a cheeky "well?"
+  category: ['#E8AC72', '🏷️', 'หมวดไหนดี?', 'chart'],  // it would otherwise stay in อื่นๆ: weighing it up
+  share: ['#9F9DDA', '👥', 'แบ่งจ่ายไหม?', 'hug'],  // a big payment may have covered friends too: holding a little one
+  bill: ['#DDC46A', '🧾', 'รอบิลก่อนนะ', 'calm'],  // a big payment: waiting for the bill split for it, eyes closed
 };
 const greyRow = (lines, lead) => ({type: 'box', layout: 'horizontal', spacing: 'md', alignItems: 'center', backgroundColor: FILL, cornerRadius: 'lg', paddingAll: '12px',
   contents: [...(lead ? [lead] : []), {type: 'box', layout: 'vertical', flex: 1, contents: lines}]});
@@ -644,10 +645,10 @@ async function askCard(env, origin, u, p, kind, question, quickReply, row, hint)
   const s = settings(u);
   if (s.confirm === 'text') return {...textMsg(question), quickReply};
   const e = await q(env, 'SELECT amount, ts FROM entries WHERE id = ? AND user_id = ?', p.ids[0], u.id).first();
-  const [colour, emoji, title] = ASK[kind], sub = `${p.alert ? 'แจ้งเตือน' : 'สลิป'} ${money(s, e?.amount ?? 0)}${e?.ts ? ' · ' + e.ts.slice(11) : ''}`;
+  const [colour, emoji, title, mood] = ASK[kind], sub = `${p.alert ? 'แจ้งเตือน' : 'สลิป'} ${money(s, e?.amount ?? 0)}${e?.ts ? ' · ' + e.ts.slice(11) : ''}`;
   // mega, a little wider than the saved card, so the title and the line under it fit beside the badge and the hamster
   return {...flex(question, [{type: 'bubble', size: 'mega', body: {type: 'box', layout: 'vertical', spacing: 'lg', paddingAll: '20px', backgroundColor: '#FFFFFF', contents: [
-    cardHead(title, sub, character(origin, 'ask', '52px'), badge(colour, emoji, '36px')),
+    cardHead(title, sub, character(origin, mood, '52px'), badge(colour, emoji, '36px')),
     ...(row ? [row] : []),
     T(hint, {size: 'sm', color: INK}),
   ]}}]), quickReply};
@@ -804,7 +805,7 @@ async function handleEvent(env, origin, ev, later = []) {
     if (/^รายงาน(ประจำเดือน|เดือนนี้|เดือนก่อน)?$/.test(text)) return [await reportMsg(env, origin, u, {'รายงานเดือนนี้': 0, 'รายงานเดือนก่อน': -1}[text])];
     if (text === 'แอป' || text === 'เปิดแอป') {
       return [flex('เปิดแอปป้าคีน', [bubble('ป้าคีน', 'ดูสรุป กราฟ งบ และแก้ไขรายการ', [T('ลิงก์นี้เป็นของหลานคนเดียว อย่าส่งต่อให้ใครนะจ๊ะ', {size: 'sm'})],
-        [{type: 'uri', label: 'เปิดแอป', uri: await appUrl(env, origin, u.id)}], character(origin, 'hello', '72px'))])];
+        [{type: 'uri', label: 'เปิดแอป', uri: await appUrl(env, origin, u.id)}], character(origin, 'smug', '72px'))])];
     }
     if (text === 'ลบ') {
       const last = await q(env, 'SELECT id FROM entries WHERE user_id = ? ORDER BY id DESC LIMIT 1', u.id).first();

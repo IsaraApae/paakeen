@@ -226,7 +226,7 @@ try {
 
   // slip follow-up: paid in cash; to a person, so the bot asks the name, files it by that name (no category question), shows the card
   assert.match(slip[0].altText, /พิมพ์ชื่อรายการ/);
-  assert.match(JSON.stringify(slip[0]), /\/chars\/ask\.png/);
+  assert.match(JSON.stringify(slip[0]), /\/chars\/cheeky\.png/);  // the ค่าอะไรจ๊ะ? card's hamster
   assert.deepEqual(slip[0].quickReply.items.map(i => i.action.label), ['ข้าม']);
   entries = [{kind: 'expense', amount: 1, category: 'เดินทาง', note: 'ค่าแท็กซี่ 7-11'}];  // the model's pick for the name
   const done = (await say('ค่าแท็กซี่ 7-11'))[0];  // a name may contain numbers

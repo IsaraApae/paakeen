@@ -52,6 +52,7 @@ globalThis.monthReport = ({entries, categories, from, to, prevFrom, prevTo, toda
   if (habit) says.push(t(`“${habit[0]}” ${habit[1].n} ครั้ง รวม ${money(habit[1].total)}`, `“${habit[0]}” ${habit[1].n} times, ${money(habit[1].total)} in all.`));
   if (expense) says.push(t(`เฉลี่ยใช้วันละ ${money(Math.round(expense / elapsed))}`, `An average of ${money(Math.round(expense / elapsed))} a day.`));
 
-  const mood = !list.length ? 'hello' : rate === null ? 'chart' : left < 0 ? 'worried' : rate >= SAVE_GOAL ? 'great' : 'good';
+  // overspent by more than half the income: shocked; saved half or more: smug
+  const mood = !list.length ? 'hello' : rate === null ? 'chart' : rate < -50 ? 'shocked' : left < 0 ? 'worried' : rate >= 50 ? 'smug' : rate >= SAVE_GOAL ? 'great' : 'good';
   return {income, expense, left, rate, cats, says: says.slice(0, 5), mood, finished};
 };

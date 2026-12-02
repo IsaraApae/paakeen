@@ -23,11 +23,11 @@ Every period gets a report: รวมรายจ่าย, รายรับ�
 
 ## In the LINE chat
 
-The cards and the chat menu are drawn in the web app's style: its white cards, grey boxes, category badges and red buttons, and the menu carries the app's own + button and menu bar. Cards also carry a hamster with a mood to match: typing an entry in, overjoyed at income, suspicious of a slip, or crying over an overspent month. The web app stays plain, without the hamster.
+The cards and the chat menu are drawn in the web app's style: its white cards, grey boxes, category badges and red buttons, and the menu carries the app's own + button and menu bar. Cards also carry a hamster with a mood to match, from all 16 in the pack: writing an entry down (shocked at ฿1,000 or more), overjoyed at income, suspicious of an unclear shop name, cheeky when asking what a payment was for, weighing up a category, hugging a little one when asking about your share, calm while waiting for a Bill Splitter bill, smug or crying over the month, and so on. The web app stays plain, without the hamster.
 
 <p>
   <img src="docs/line-cards.jpg" width="200" alt="LINE cards: a slip question and saved entries">
-  <img src="docs/characters.png" width="420" alt="The eight hamsters">
+  <img src="docs/characters.png" width="420" alt="The sixteen hamsters">
 </p>
 <p>
   <img src="public/menu.jpg" width="420" alt="The chat menu: จดรายการ, สรุปในแชต, วิธีใช้ and the app's five tabs">
@@ -84,7 +84,7 @@ Opened from the chat menu with a personal signed link. No password needed. Opene
 - **Reading and reach:** red and green text is at least 4.5:1 against what it sits on in both themes; the light theme writes it in a darker red and green than its buttons. Entries are buttons, and every sheet and dialog carries its heading as its name, so the keyboard and screen readers get to them.
 - `public/report.js`: the monthly report's numbers and analysis, one copy used by both the web app and the worker. The analysis is written by rules, so it costs no AI quota.
 - `public/categories.js`: the category colours and the built-in categories' emoji, shared the same way, so the LINE cards and the web app always match.
-- `public/chars/*.png`: the hamsters for the LINE cards, one per mood (© shiba, used with permission). After replacing one, bump `CHAR_VERSION` in `src/index.js`, because LINE caches images by address.
+- `public/chars/*.png`: the hamsters for the LINE cards, one per mood, all 16 stickers of the pack (© shiba, used with permission). After replacing one, bump `CHAR_VERSION` in `src/index.js`, because LINE caches images by address.
 - **Speed:** the tables are indexed per user, so a query reads only that user's rows, which also keeps D1's free daily reads for real use. Reads that don't depend on each other go to D1 together rather than one after another, and the web app asks for its data from the top of the page, so it doesn't wait for the rest of the page first. It draws the page once when it opens, and when Chart.js arrives it draws only the charts, on canvases already sized for them. Recategorising or deleting several chosen entries is one request, however many there are.
 - **Logs:** `wrangler.toml` turns on Workers Logs, so errors and each reply's timings can be read in the Cloudflare dashboard for a few days afterwards, not only while `wrangler tail` is running.
 - `make-menu.py`: draws the chat menu as `menu-source.svg` on any system, and on macOS also renders it to `public/menu.jpg`; elsewhere, render the SVG with a headless browser (see the script's note). Its tile boxes must match `MENU_TILES` in `src/index.js`, and `MENU_VERSION` there is bumped with every new menu.
