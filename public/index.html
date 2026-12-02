@@ -466,7 +466,7 @@ const EN = {
   'ลิงก์สำหรับคำสั่งลัด': 'Shortcut link', 'สร้างใหม่': 'Make new',
   'คำสั่งลัดของ iPhone ส่งแจ้งเตือนจากธนาคารใน LINE มาให้ป้าจดเอง ข้อความที่ไม่มีจำนวนเงินจะไม่ถูกส่งต่อ สร้างลิงก์ใหม่เมื่อไหร่ ลิงก์เก่าจะใช้ไม่ได้':
     "An iPhone Shortcut sends your bank's LINE alerts here to be recorded. Text without an amount of money isn't passed on. Making a new link stops the old one.",
-  'เชื่อม Bill Splitter แล้ว ถ้าป้าไม่แน่ใจชื่อร้านหรือส่วนของหลาน ป้าจะรอดูบิลที่ยอดตรงกัน 20 นาทีก่อนถาม ระหว่างนั้นพิมพ์บอกเองก็ได้': 'With Bill Splitter connected, when the shop or your share is unclear, ป้าคีน waits up to 20 minutes for a bill with the same amount before asking. You can still type it yourself meanwhile.',
+  'เชื่อม Bill Splitter แล้ว จ่ายเกิน ฿500 ป้าจะรอดูบิลที่ยอดตรงกัน 20 นาทีก่อนถาม ระหว่างนั้นพิมพ์บอกเองก็ได้ ไม่เกิน ฿500 ป้าถามเลย': 'With Bill Splitter connected, for a payment over ฿500 ป้าคีน waits up to 20 minutes for a bill with the same amount before asking. You can still type it yourself meanwhile. ฿500 or less is asked about at once.',
   'เชื่อมแล้ว': 'Connected', 'ยังไม่เชื่อม': 'Not connected', 'ลิงก์จาก Bill Splitter': 'Link from Bill Splitter',
   'ใน Bill Splitter เปิด Me แล้วกด Copy link for ป้าคีน มาวางที่นี่': 'In Bill Splitter, open Me and tap Copy link for ป้าคีน, then paste it here.',
   'สรุป': 'Summary', 'วิเคราะห์': 'Analysis', 'หมวดหมู่': 'Categories', 'รายการ': 'Entries', 'ตั้งค่า': 'Settings',
@@ -1206,7 +1206,7 @@ const VIEWS = {
       ${banner('ป้าจดแล้ว: -฿120 ร้านข้าวมันไก่ (อาหาร)')}</div>
 
     <div class="group step"><h2><i>5</i>Connect Bill Splitter (optional)</h2>
-      <p style="margin:0">If you split bills in <b>Bill Splitter</b>, ป้าคีน can take the bill's name and your own share from it instead of asking. When an alert's shop name is unclear, has no name, or is over ฿500, it looks for a bill there with the same amount, and waits up to 20 minutes for one. You can still type the answer in LINE meanwhile.</p>
+      <p style="margin:0">If you split bills in <b>Bill Splitter</b>, ป้าคีน can take the bill's name and your own share from it instead of asking. For an alert over ฿500 (the one your share is asked about), it looks for a bill there with the same amount, and waits up to 20 minutes for one. You can still type the answer in LINE meanwhile. Alerts of ฿500 or less aren't looked up: their questions come at once.</p>
       <ol><li>In Bill Splitter, open <b>Me</b> and tap <b>Copy link for ป้าคีน</b>.</li>
         <li>Here in ป้าคีน, open <b>ตั้งค่า</b>, tap <b>Bill Splitter</b> and paste it. It then says <b>เชื่อมแล้ว</b>.</li></ol>
       <div class="shot"><span class="cap">1. Bill Splitter → Me</span>
@@ -1380,7 +1380,7 @@ const VIEWS = {
       <button class="row tap link" onclick="newNotify()">${s.notify_key ? 'สร้างลิงก์ใหม่' : 'เปิดใช้'}</button>
     </div>
     <p class="foot">คำสั่งลัดของ iPhone ส่งแจ้งเตือนจากธนาคารใน LINE มาให้ป้าจดเอง ข้อความที่ไม่มีจำนวนเงินจะไม่ถูกส่งต่อ สร้างลิงก์ใหม่เมื่อไหร่ ลิงก์เก่าจะใช้ไม่ได้</p>
-    <p class="foot">เชื่อม Bill Splitter แล้ว ถ้าป้าไม่แน่ใจชื่อร้านหรือส่วนของหลาน ป้าจะรอดูบิลที่ยอดตรงกัน 20 นาทีก่อนถาม ระหว่างนั้นพิมพ์บอกเองก็ได้</p>
+    <p class="foot">เชื่อม Bill Splitter แล้ว จ่ายเกิน ฿500 ป้าจะรอดูบิลที่ยอดตรงกัน 20 นาทีก่อนถาม ระหว่างนั้นพิมพ์บอกเองก็ได้ ไม่เกิน ฿500 ป้าถามเลย</p>
 
     <div class="sect"><span>การแจ้งเตือน</span></div>
     <div class="group"><button class="row tap" onclick="setRemind()"><span class="grow">เตือนจดประจำวัน</span><span class="muted">${s.remind || L('ปิด', 'Off')}</span>${CHEV}</button></div>

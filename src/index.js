@@ -634,6 +634,7 @@ const ASK = {
   item: ['#7FC4BD', '✏️', 'ค่าอะไรจ๊ะ?'],  // there is no name at all
   category: ['#E8AC72', '🏷️', 'หมวดไหนดี?'],  // it would otherwise stay in อื่นๆ
   share: ['#9F9DDA', '👥', 'แบ่งจ่ายไหม?'],  // a big payment may have covered friends too
+  bill: ['#E8AC72', '🧾', 'รอบิลก่อนนะ'],  // a big payment: waiting for the bill split for it
 };
 const greyRow = (lines, lead) => ({type: 'box', layout: 'horizontal', spacing: 'md', alignItems: 'center', backgroundColor: FILL, cornerRadius: 'lg', paddingAll: '12px',
   contents: [...(lead ? [lead] : []), {type: 'box', layout: 'vertical', flex: 1, contents: lines}]});
@@ -664,6 +665,16 @@ function askShare(env, origin, u, p) {
     btn('จ่ายเองทั้งหมด', `share:${id}:1`, `ส่วนของฉัน ${money(s, all)}`),
     ...[2, 3, 4].map(n => btn(`หาร ${n} (${money(s, split(n))})`.slice(0, 20), `share:${id}:${n}`, `หาร ${n} ส่วนของฉัน ${money(s, split(n))}`)),
   ]}, row, 'เผื่อจ่ายให้เพื่อนด้วย เลือกหารด้านล่าง หรือพิมพ์ส่วนของหลานมาได้เลย');
+}
+// While ป้าคีน waits for a payment's Bill Splitter bill: says so, with the full amount, Bill Splitter a tap away, and the
+// share buttons, any of which answers instead and ends the wait.
+async function askBillWait(env, origin, u, p) {
+  const s = settings(u), mins = Math.max(1, Math.round(billWait(env) / 6e4));
+  const question = `แจ้งเตือน ${money(s, p.amount)} นี้ ป้ารอดูบิลใน Bill Splitter ${mins} นาที ถ้าแบ่งบิลไว้ ป้าจะใช้ชื่อร้านกับส่วนของหลานจากบิลให้เอง`;
+  const row = greyRow([T('ยอดเต็ม', {size: 'xs', color: GREY}), bigAmount(s, p.amount, RED, 'xxl')]);
+  const open = {type: 'action', action: {type: 'uri', label: 'เปิด Bill Splitter', uri: env.BILLS_ORIGIN || BILLS_ORIGIN}};
+  return askCard(env, origin, u, p, 'bill', question, {items: [open, ...(await askShare(env, origin, u, p)).quickReply.items]}, row,
+    `ถ้าแบ่งบิลไว้ ป้าจะใช้ชื่อร้านกับส่วนของหลานจากบิลให้เอง ป้ารอได้ ${mins} นาที หรือเลือกด้านล่างเลยก็ได้`);
 }
 // The user's share: an amount they typed, or the alert's amount split n ways. Only ever lowers it.
 async function setShare(env, u, p, amount) {
@@ -1044,13 +1055,15 @@ async function askAboutAlert(env, origin, u, e) {
   const share = e.kind === 'expense' && e.amount > SHARE_FROM;
   if (clear && !share && !await unsureCategory(env, u, e.id)) return false;
   const p = {ids: [e.id], until: Date.now() + 60 * 60e3, alert: true, amount: e.amount, named: clear, share, ...(named ? {shown: e.note} : {})};
-  // The name or the share is what a bill split in Bill Splitter answers: if one matching this payment is there, it is
-  // used straight away; if not, ป้าคีน waits for one (checkBillWait, on the scheduled runs) before asking. Meanwhile
-  // the question is open as usual, so the user can still answer by typing, which ends the wait.
-  if ((!clear || share) && billsFeed(env, settings(u))) {
+  // A payment over SHARE_FROM (the one the share is asked about) may be a bill split in Bill Splitter, which answers the
+  // name and the share: if one matching it is there, it is used straight away; if not, ป้าคีน waits for one
+  // (checkBillWait, on the scheduled runs) before asking. Meanwhile the question is open as usual, so the user can still
+  // answer by typing, which ends the wait. A smaller payment isn't looked up: its questions go at once.
+  if (share && billsFeed(env, settings(u))) {
     const bill = await findBill(env, u, e.amount).catch(err => (console.error(err), null));
     await saveSettings(env, u, {pending: bill ? p : {...p, wait: Date.now() + billWait(env), until: Date.now() + billWait(env) + 60 * 60e3}});
     if (bill) return await applyBill(env, origin, u, bill) && 'bill';
+    await lineApi(env, '/v2/bot/message/push', {to: u.id, messages: [await askBillWait(env, origin, u, p)]}).catch(console.error);  // says it waits
     return 'wait';
   }
   await saveSettings(env, u, {pending: p});

@@ -458,7 +458,10 @@ try {
   entries = [{kind: 'expense', amount: 640, category: 'อาหาร', note: 'QR PAYMENT 1234', party: 'unclear'}];
   from = pushes.length;
   assert.match((await hook2(link, {text: 'จ่าย 640.00 บาท QR PAYMENT 1234'}))[1], /ป้ารอดูบิลใน Bill Splitter .*พิมพ์ใน LINE ได้เลย/);
-  assert.equal(pushes.length, from);
+  assert.equal(pushes.length, from + 1);  // just the card saying it waits, with Bill Splitter and the share buttons
+  const waitCard = pushes.at(-1).messages[0];
+  assert.match(JSON.stringify(waitCard), /รอบิลก่อนนะ.*640.*Bill Splitter/);
+  assert.deepEqual(waitCard.quickReply.items.map(i => i.action.label), ['เปิด Bill Splitter', 'จ่ายเองทั้งหมด', 'หาร 2 (฿320)', 'หาร 3 (฿213.33)', 'หาร 4 (฿160)']);
   feedBills = [bill('b2', 'Shabushi', 64000, 32000, ['Buffet'])];
   await fetch(base + '/__scheduled');
   assert.ok(await until(() => pushedTo(from, /จดรายจ่ายแล้ว.*Shabushi/)));
@@ -475,10 +478,20 @@ try {
   assert.match(JSON.stringify(await say('ข้าวผัดปู')), /เป็นส่วนของหลานเท่าไหร่/);  // the name taken; on to the share
   await hook({type: 'postback', postback: {data: `share:${(await api(t1, 'GET', 'state')).entries.find(e => e.note === 'ข้าวผัดปู').id}:2`}});
   assert.equal((await api(t1, 'GET', 'state')).entries.find(e => e.note === 'ข้าวผัดปู').amount, 320);
-  // the wait over with no bill: the questions, as without Bill Splitter
+  // ฿500 or less: Bill Splitter isn't looked at, even with a matching bill there; the name question at once
+  feedBills = [bill('b3', 'ข้าวมันไก่', 8800, 8800, [])];
   entries = [{kind: 'expense', amount: 88, category: 'อาหาร', note: '', party: 'unknown'}];
   from = pushes.length;
-  await hook2(link, {text: 'ชำระเงิน 88.00 บาท'});
+  assert.match((await hook2(link, {text: 'ชำระเงิน 88.00 บาท'}))[1], /ป้าถามต่อใน LINE/);
+  const small = pushedTo(from, /ค่าอะไรจ๊ะ/);
+  assert.ok(small);
+  assert.ok(!(await api(t1, 'GET', 'state')).entries.some(e => e.note === 'ข้าวมันไก่'));
+  await hook({type: 'postback', postback: {data: small.messages[0].quickReply.items.at(-1).action.data}});  // ข้าม
+  // over ฿500, the wait over with no bill: the questions, as without Bill Splitter
+  feedBills = [];
+  entries = [{kind: 'expense', amount: 880, category: 'อาหาร', note: '', party: 'unknown'}];
+  from = pushes.length;
+  assert.match((await hook2(link, {text: 'ชำระเงิน 880.00 บาท'}))[1], /ป้ารอดูบิล/);
   await sleep(3200);
   await fetch(base + '/__scheduled');
   const late = await until(() => pushedTo(from, /ค่าอะไรจ๊ะ/));
