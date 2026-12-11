@@ -358,6 +358,7 @@ async function record(env, u, parts, cats, chans, {extra = '', auto = false, spe
       : shopName(typed ? snap(String(e?.note ?? ''), typed) : String(e?.note ?? ''))).slice(0, 100);  // a slip's or alert's shop
     if (!['expense', 'income'].includes(kind) || !(amount > 0 && amount < 1e12)) continue;
     if (spendOnly && kind !== 'expense') { saved.push({received: true, kind, amount}); continue; }  // reported, never recorded
+    if (spendOnly && amount > ALERT_MAX) { saved.push({over: true, kind, amount}); continue; }  // rent, a move between own accounts: not spending to track
     const ts = validTs(e.datetime) ? e.datetime : now;
     if (auto && e.cancel && kind === 'expense') {  // a voided or cancelled payment takes out the matching entry from the last day
       const hit = await q(env, "SELECT id, note FROM entries WHERE user_id = ? AND kind = 'expense' AND amount = ? AND ts >= ? ORDER BY ts DESC, id DESC LIMIT 1",
@@ -574,6 +575,8 @@ async function reportMsg(env, origin, u, off) {
 
 const pendingOf = u => { const p = settings(u).pending; return p && p.until > Date.now() ? p : null; };
 const skip = data => ({type: 'action', action: {type: 'postback', label: 'ข้าม', data: data.slice(0, 300), displayText: 'ข้าม'}});
+// the last button on every question about a slip or alert: don't record it at all
+const dontRecord = id => ({type: 'action', action: {type: 'postback', label: 'ไม่ต้องจด', data: `del:${id}`, displayText: 'ไม่ต้องจดรายการนี้'}});
 
 // the last quick-reply button on a channel question: leave the channel unset
 const skipButton = ids => skip(`chskip:${ids}`);
@@ -620,7 +623,7 @@ async function askName(env, origin, u, p) {
   const quickReply = {items: [
     ...(typeof last === 'string' ? [{type: 'action', action: {type: 'message', label: last.slice(0, 20), text: last}}] : []),
     ...(p.shown ? [{type: 'action', action: {type: 'postback', label: 'ใช้ชื่อนี้', data: `nameok:${id}`, displayText: `ใช้ชื่อ ${p.shown}`.slice(0, 300)}}] : []),
-    skip(`nameskip:${id}`),
+    skip(`nameskip:${id}`), dontRecord(id),
   ]};
   // the name as the slip or alert shows it, in a grey row like an entry's, so it isn't mistaken for the question
   const row = p.shown && greyRow([T(p.shown, {size: 'md', color: INK}), T(p.alert ? 'ชื่อบนแจ้งเตือน' : 'ชื่อบนสลิป', {size: 'xs', color: GREY})]);
@@ -656,6 +659,8 @@ async function askCard(env, origin, u, p, kind, question, quickReply, row, hint)
 
 // A bank alert over SHARE_FROM may have paid for friends too: ask how much was the user's own, with quick splits.
 const SHARE_FROM = 500;
+// An alert over this isn't recorded at all (rent, a transfer to the user's own account): only said, like money in.
+const ALERT_MAX = 5000;
 function askShare(env, origin, u, p) {
   const s = settings(u), id = p.ids[0], all = p.amount, split = n => Math.round(all / n * 100) / 100;
   const question = `แจ้งเตือน ${money(s, all)} นี้ เป็นส่วนของหลานเท่าไหร่จ๊ะ? เผื่อจ่ายให้เพื่อนด้วย พิมพ์จำนวนเงินมาได้เลย หรือเลือกด้านล่าง`;
@@ -665,6 +670,7 @@ function askShare(env, origin, u, p) {
   return askCard(env, origin, u, p, 'share', question, {items: [
     btn('จ่ายเองทั้งหมด', `share:${id}:1`, `ส่วนของฉัน ${money(s, all)}`),
     ...[2, 3, 4].map(n => btn(`หาร ${n} (${money(s, split(n))})`.slice(0, 20), `share:${id}:${n}`, `หาร ${n} ส่วนของฉัน ${money(s, split(n))}`)),
+    dontRecord(id),
   ]}, row, 'เผื่อจ่ายให้เพื่อนด้วย เลือกหารด้านล่าง หรือพิมพ์ส่วนของหลานมาได้เลย');
 }
 // While ป้าคีน waits for a payment's Bill Splitter bill: says so, with the full amount, Bill Splitter a tap away, and the
@@ -694,8 +700,8 @@ async function askCategory(env, origin, u, p) {
   // the entry as it is now, still in อื่นๆ
   const row = greyRow([T(e?.note || 'รายการนี้', {size: 'md', color: INK}), T('ตอนนี้อยู่หมวด อื่นๆ', {size: 'xs', color: GREY})], badge('#A9A9B0', catEmoji('อื่นๆ'), '36px'));
   return askCard(env, origin, u, p, 'category', question, {items: [  // LINE shows at most 13 quick replies
-    ...cats.slice(0, 12).map(c => ({type: 'action', action: {type: 'postback', label: `${catEmoji(c.name, c.emoji)} ${c.name}`.trim().slice(0, 20), data: `cat:${id}:${c.id}`, displayText: c.name}})),
-    skip(`catskip:${id}`),
+    ...cats.slice(0, 11).map(c => ({type: 'action', action: {type: 'postback', label: `${catEmoji(c.name, c.emoji)} ${c.name}`.trim().slice(0, 20), data: `cat:${id}:${c.id}`, displayText: c.name}})),
+    skip(`catskip:${id}`), dontRecord(id),
   ]}, row, 'ป้าไม่แน่ใจ เลือกด้านล่างหรือพิมพ์ชื่อหมวดมาได้เลย');
 }
 async function setCategory(env, u, p, catId) {
@@ -736,8 +742,8 @@ async function postback(env, origin, u, data) {
   const [action, a, b] = data.split(':'), slip = pendingOf(u), mine = slip && a === String(slip.ids[0]);
   if (action === 'del' && /^\d+$/.test(a)) {
     const {meta} = await q(env, 'DELETE FROM entries WHERE id = ? AND user_id = ?', +a, u.id).run();
-    if (mine) await saveSettings(env, u, {pending: null});
-    return meta.changes ? 'ลบแล้วจ้ะ' : 'ไม่พบรายการนี้แล้วจ้ะ';
+    if (mine) await saveSettings(env, u, {pending: null});  // from a question's ไม่ต้องจด: nothing more to ask
+    return !meta.changes ? 'ไม่พบรายการนี้แล้วจ้ะ' : mine ? 'ได้จ้ะ ป้าไม่จดรายการนี้' : 'ลบแล้วจ้ะ';
   }
   if (action === 'nameskip' && mine) return nextStep(env, origin, u, {named: true});
   if (action === 'nameok' && mine) {
@@ -1169,7 +1175,7 @@ async function notify(request, env, url) {
   }
   const line = e => `${e.kind === 'expense' ? '-' : '+'}${money(s, e.amount)} ${e.note}`;
   // money received is only named ("เงินเข้า ฿500"), never recorded: just money out is
-  return say(saved.map(e => e.received ? `เงินเข้า ${money(s, e.amount)}` : e.cancelled ? `ป้าลบรายการที่ยกเลิกแล้ว: ${line(e)}` : 'cancelled' in e ? `แจ้งยกเลิก ${money(s, e.amount)} แต่ไม่พบรายการเดิม`
+  return say(saved.map(e => e.received ? `เงินเข้า ${money(s, e.amount)}` : e.over ? `ไม่จด ${money(s, e.amount)} (เกิน ${money(s, ALERT_MAX)})` : e.cancelled ? `ป้าลบรายการที่ยกเลิกแล้ว: ${line(e)}` : 'cancelled' in e ? `แจ้งยกเลิก ${money(s, e.amount)} แต่ไม่พบรายการเดิม`
     : e.dup ? `รายการนี้จดไปแล้ว: ${line(e)}` : `ป้าจดแล้ว: ${line(e)} (${e.category})${{asked: ' · ป้าถามต่อใน LINE นะ', bill: ' · จากบิลใน Bill Splitter ดูใน LINE ได้เลย',
       wait: ` · ป้ารอดูบิลใน Bill Splitter ${Math.max(1, Math.round(billWait(env) / 6e4))} นาที จะบอกเองก็พิมพ์ใน LINE ได้เลย`}[asked] || ''}`).join('\n'));
 }
