@@ -227,7 +227,7 @@ try {
   // slip follow-up: paid in cash; to a person, so the bot asks the name, files it by that name (no category question), shows the card
   assert.match(slip[0].altText, /พิมพ์ชื่อรายการ/);
   assert.match(JSON.stringify(slip[0]), /\/chars\/cheeky\.png/);  // the ค่าอะไรจ๊ะ? card's hamster
-  assert.deepEqual(slip[0].quickReply.items.map(i => i.action.label), ['ข้าม']);
+  assert.deepEqual(slip[0].quickReply.items.map(i => i.action.label), ['ข้าม', 'ไม่ต้องจด']);
   entries = [{kind: 'expense', amount: 1, category: 'เดินทาง', note: 'ค่าแท็กซี่ 7-11'}];  // the model's pick for the name
   const done = (await say('ค่าแท็กซี่ 7-11'))[0];  // a name may contain numbers
   assert.deepEqual(geminiParts, [{text: 'ค่าแท็กซี่ 7-11'}]);  // only the name goes to the model
@@ -262,7 +262,7 @@ try {
     entries = [{kind: 'expense', amount: 75, category: 'อาหาร', note, party}];
     const unsure = (await hook({type: 'message', message: {type: 'image', id: '45'}}))[0];
     assert.ok(unsure.altText.includes(`“${note}”`), note);
-    assert.deepEqual(unsure.quickReply.items.map(i => i.action.label), ['ใช้ชื่อนี้', 'ข้าม']);
+    assert.deepEqual(unsure.quickReply.items.map(i => i.action.label), ['ใช้ชื่อนี้', 'ข้าม', 'ไม่ต้องจด']);
     await hook({type: 'postback', postback: {data: unsure.quickReply.items[1].action.data}});
   }
   // a short name that really is a brand is not
@@ -276,7 +276,7 @@ try {
   assert.match(JSON.stringify((await say('ข้าวกะเพรา'))[0]), /ข้าวกะเพรา/);
   entries = [{kind: 'expense', amount: 80, category: 'อาหาร', note: 'QCS', party: 'business'}];
   const offered = (await hook({type: 'message', message: {type: 'image', id: '48'}}))[0];
-  assert.deepEqual(offered.quickReply.items.map(i => i.action.label), ['ข้าวกะเพรา', 'ใช้ชื่อนี้', 'ข้าม']);
+  assert.deepEqual(offered.quickReply.items.map(i => i.action.label), ['ข้าวกะเพรา', 'ใช้ชื่อนี้', 'ข้าม', 'ไม่ต้องจด']);
   // "this name is right" keeps it and stops the question for that name
   await hook({type: 'postback', postback: {data: offered.quickReply.items[1].action.data}});
   assert.equal((await hook({type: 'message', message: {type: 'image', id: '49'}}))[0].quickReply, undefined);
@@ -397,7 +397,7 @@ try {
   assert.match((await hook2(link, {text: 'มีการใช้บัตร THB 1,275.00 YOSHINOYA'}))[1], /ป้าถามต่อใน LINE/);
   const share = pushes.at(-1).messages[0];
   assert.match(JSON.stringify(share), /แจ้งเตือน ฿1,275 นี้ เป็นส่วนของหลานเท่าไหร่.*แบ่งจ่ายไหม?.*ยอดเต็ม/);
-  assert.deepEqual(share.quickReply.items.map(i => i.action.label), ['จ่ายเองทั้งหมด', 'หาร 2 (฿637.5)', 'หาร 3 (฿425)', 'หาร 4 (฿318.75)']);
+  assert.deepEqual(share.quickReply.items.map(i => i.action.label), ['จ่ายเองทั้งหมด', 'หาร 2 (฿637.5)', 'หาร 3 (฿425)', 'หาร 4 (฿318.75)', 'ไม่ต้องจด']);
   await hook({type: 'postback', postback: {data: share.quickReply.items[1].action.data}});
   let yoshi = (await api(t1, 'GET', 'state')).entries.find(e => e.note === 'YOSHINOYA');
   assert.equal(yoshi.amount, 637.5);
@@ -413,7 +413,13 @@ try {
   const catQ = pushes.at(-1).messages[0];
   assert.match(JSON.stringify(catQ), /“Lazada” ควรอยู่หมวดไหน.*หมวดไหนดี?.*ตอนนี้อยู่หมวด อื่นๆ/);
   const shopBtn = catQ.quickReply.items.find(i => /ชอปปิ้ง/.test(i.action.label));
+  assert.ok(catQ.quickReply.items.length <= 13 && catQ.quickReply.items.at(-1).action.label === 'ไม่ต้องจด');  // LINE's limit
   assert.ok(shopBtn && !catQ.quickReply.items.some(i => /อื่นๆ/.test(i.action.label)));
+  // the most used category comes first
+  const used = {};
+  for (const e of (await api(t1, 'GET', 'state')).entries) if (e.kind === 'expense' && cats[e.category_id] && cats[e.category_id] !== 'อื่นๆ') used[cats[e.category_id]] = (used[cats[e.category_id]] || 0) + 1;
+  const top = Object.entries(used).sort((a, b) => b[1] - a[1]);
+  assert.ok(top[0][1] > (top[1]?.[1] ?? 0) && catQ.quickReply.items[0].action.label.endsWith(top[0][0]), JSON.stringify([top, catQ.quickReply.items[0].action.label]));
   await hook({type: 'postback', postback: {data: shopBtn.action.data}});
   state = await api(t1, 'GET', 'state');
   assert.equal(cats[state.entries.find(e => e.note === 'Lazada').category_id], 'ชอปปิ้ง');
@@ -435,6 +441,10 @@ try {
   entries = [{kind: 'income', amount: 500, category: 'อื่นๆ', note: 'โอนเข้า'}];
   assert.deepEqual(await hook2(link, {text: 'เงินเข้า 500.00 บาท จาก นาย ก'}), [200, 'เงินเข้า ฿500']);  // said, not saved
   assert.equal((await api(t1, 'GET', 'state')).entries.filter(e => e.note === 'โอนเข้า').length, 0);
+  // a payment over ฿5,000 isn't recorded either, only said
+  entries = [{kind: 'expense', amount: 6000, category: 'อื่นๆ', note: 'ค่าเช่า', party: 'person'}];
+  assert.deepEqual(await hook2(link, {text: 'โอนเงิน 6,000.00 บาท'}), [200, 'ไม่จด ฿6,000 (เกิน ฿5,000)']);
+  assert.equal((await api(t1, 'GET', 'state')).entries.filter(e => e.note === 'ค่าเช่า').length, 0);
   // a card's void alert takes the payment out again
   entries = [{kind: 'expense', amount: 250, category: 'อาหาร', note: 'ร้านข้าวมันไก่', cancel: true}];
   assert.equal((await hook2(link, {text: 'VOID 250.00 บาท ร้านข้าวมันไก่'}))[1], 'ป้าลบรายการที่ยกเลิกแล้ว: -฿250 ร้านข้าวมันไก่');
@@ -461,7 +471,7 @@ try {
   assert.equal(pushes.length, from + 1);  // just the card saying it waits, with Bill Splitter and the share buttons
   const waitCard = pushes.at(-1).messages[0];
   assert.match(JSON.stringify(waitCard), /รอบิลก่อนนะ.*640.*Bill Splitter/);
-  assert.deepEqual(waitCard.quickReply.items.map(i => i.action.label), ['เปิด Bill Splitter', 'จ่ายเองทั้งหมด', 'หาร 2 (฿320)', 'หาร 3 (฿213.33)', 'หาร 4 (฿160)']);
+  assert.deepEqual(waitCard.quickReply.items.map(i => i.action.label), ['เปิด Bill Splitter', 'จ่ายเองทั้งหมด', 'หาร 2 (฿320)', 'หาร 3 (฿213.33)', 'หาร 4 (฿160)', 'ไม่ต้องจด']);
   feedBills = [bill('b2', 'Shabushi', 64000, 32000, ['Buffet'])];
   await fetch(base + '/__scheduled');
   assert.ok(await until(() => pushedTo(from, /จดรายจ่ายแล้ว.*Shabushi/)));
@@ -486,7 +496,7 @@ try {
   const small = pushedTo(from, /ค่าอะไรจ๊ะ/);
   assert.ok(small);
   assert.ok(!(await api(t1, 'GET', 'state')).entries.some(e => e.note === 'ข้าวมันไก่'));
-  await hook({type: 'postback', postback: {data: small.messages[0].quickReply.items.at(-1).action.data}});  // ข้าม
+  await hook({type: 'postback', postback: {data: small.messages[0].quickReply.items.at(-2).action.data}});  // ข้าม
   // over ฿500, the wait over with no bill: the questions, as without Bill Splitter
   feedBills = [];
   entries = [{kind: 'expense', amount: 880, category: 'อาหาร', note: '', party: 'unknown'}];
@@ -496,7 +506,11 @@ try {
   await fetch(base + '/__scheduled');
   const late = await until(() => pushedTo(from, /ค่าอะไรจ๊ะ/));
   assert.ok(late);
-  await hook({type: 'postback', postback: {data: late.messages[0].quickReply.items.at(-1).action.data}});  // ข้าม
+  // ไม่ต้องจด takes the payment out and ends the questions
+  const lateId = (await api(t1, 'GET', 'state')).settings.pending.ids[0];
+  assert.equal((await hook({type: 'postback', postback: {data: late.messages[0].quickReply.items.at(-1).action.data}}))[0].text, 'ได้จ้ะ ป้าไม่จดรายการนี้');
+  state = await api(t1, 'GET', 'state');
+  assert.ok(!state.entries.some(e => e.id === lateId) && !state.settings.pending);
   await api(t1, 'PUT', 'settings', {bills: ''});
 
   await api(t1, 'POST', 'notify-key');  // a new link turns the old one off
