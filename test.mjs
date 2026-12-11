@@ -415,6 +415,11 @@ try {
   const shopBtn = catQ.quickReply.items.find(i => /ชอปปิ้ง/.test(i.action.label));
   assert.ok(catQ.quickReply.items.length <= 13 && catQ.quickReply.items.at(-1).action.label === 'ไม่ต้องจด');  // LINE's limit
   assert.ok(shopBtn && !catQ.quickReply.items.some(i => /อื่นๆ/.test(i.action.label)));
+  // the most used category comes first
+  const used = {};
+  for (const e of (await api(t1, 'GET', 'state')).entries) if (e.kind === 'expense' && cats[e.category_id] && cats[e.category_id] !== 'อื่นๆ') used[cats[e.category_id]] = (used[cats[e.category_id]] || 0) + 1;
+  const top = Object.entries(used).sort((a, b) => b[1] - a[1]);
+  assert.ok(top[0][1] > (top[1]?.[1] ?? 0) && catQ.quickReply.items[0].action.label.endsWith(top[0][0]), JSON.stringify([top, catQ.quickReply.items[0].action.label]));
   await hook({type: 'postback', postback: {data: shopBtn.action.data}});
   state = await api(t1, 'GET', 'state');
   assert.equal(cats[state.entries.find(e => e.note === 'Lazada').category_id], 'ชอปปิ้ง');

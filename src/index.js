@@ -695,7 +695,9 @@ async function unsureCategory(env, u, id) {
 }
 async function askCategory(env, origin, u, p) {
   const id = p.ids[0], e = await q(env, 'SELECT kind, note FROM entries WHERE id = ? AND user_id = ?', id, u.id).first();
-  const cats = await all(env, "SELECT id, name, emoji FROM categories WHERE user_id = ? AND kind = ? AND name != 'อื่นๆ' ORDER BY sort, id", u.id, e?.kind || 'expense');
+  // the ones the user files most under come first
+  const cats = await all(env, `SELECT c.id, c.name, c.emoji FROM categories c LEFT JOIN entries x ON x.category_id = c.id AND x.user_id = c.user_id
+    WHERE c.user_id = ? AND c.kind = ? AND c.name != 'อื่นๆ' GROUP BY c.id ORDER BY COUNT(x.id) DESC, c.sort, c.id`, u.id, e?.kind || 'expense');
   const question = `“${e?.note || 'รายการนี้'}” ควรอยู่หมวดไหนจ๊ะ? ป้าไม่แน่ใจ เลือกด้านล่างหรือพิมพ์ชื่อหมวดมาได้เลย`;
   // the entry as it is now, still in อื่นๆ
   const row = greyRow([T(e?.note || 'รายการนี้', {size: 'md', color: INK}), T('ตอนนี้อยู่หมวด อื่นๆ', {size: 'xs', color: GREY})], badge('#A9A9B0', catEmoji('อื่นๆ'), '36px'));
