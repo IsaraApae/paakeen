@@ -75,6 +75,14 @@ const migrate = env => env.DB.batch(SCHEMA.map(s => env.DB.prepare(s)))
 let ready;
 const init = env => ready ??= env.DB.prepare('SELECT shop FROM entries LIMIT 0').run().catch(() => migrate(env))
   .catch(e => { ready = null; throw e; });
+// A request's first reads start together with that check instead of after it, and are done again if the check had to add
+// something they need. Reads only: anything written waits for this to resolve.
+const early = async (env, read) => {
+  const first = read();
+  first.catch(() => {});  // handled below
+  await init(env);
+  return first.catch(read);
+};
 const q = (env, sql, ...args) => env.DB.prepare(sql).bind(...args);
 const all = async (env, sql, ...args) => (await q(env, sql, ...args).all()).results;
 const settings = u => ({...DEFAULT_SETTINGS, ...JSON.parse(u.settings)});
@@ -268,7 +276,7 @@ async function gemini(env, parts, system) {
   // Hedged: start the first model; if it hasn't answered after HEDGE ms, also start the next one, and so on.
   // A busy or retired model (503, 429, 404, or a hang) moves on straight away. The first answer wins.
   // ponytail: a slow model costs a second free-tier request; lower HEDGE only if replies are still slow
-  const HEDGE = easy ? 3500 : 6000;
+  const HEDGE = easy ? 2500 : 4000;  // the first model usually takes about 0.9s for text and 1.6s for a slip or voice note
   return new Promise((resolve, reject) => {
     let started = 0, running = 0, done = false, error;
     const finish = (ok, v) => { if (done) return; done = true; stop.abort(); ok ? resolve(v) : reject(v); };
@@ -350,40 +358,38 @@ async function record(env, u, parts, cats, chans, {extra = '', auto = false, spe
     + '\'unclear\' for a name that doesn\'t clearly say what the place is, such as an abbreviation, a code, a merchant account or a payment service (like QCS or ก.กาแฟสด); '
     + '\'person\' for a person\'s name, \'unknown\' if it doesn\'t say. For a business or an unclear name, `note` is the name as shown, without its branch or location. '
     + 'If there is no amount of money, return an empty list.' + extra;
-  const saved = [], typed = parts.every(p => p.text !== undefined) && parts.map(p => p.text).join('\n');
+  const typed = parts.every(p => p.text !== undefined) && parts.map(p => p.text).join('\n');
   const found = await gemini(env, parts, system);
-  for (const e of found) {
+  // Each entry is worked out at the same time as the others, then all are saved in one trip: a long receipt waits for
+  // the database twice, not two or three times per item. Returns nothing (not an entry), or what goes in the list saved.
+  const plan = async e => {
     const amount = Math.round(Number(e?.amount) * 100) / 100, kind = e?.kind;
     let note = (typed && !auto ? snap(String(e?.note ?? ''), typed)  // the user's own words, as typed
       : shopName(typed ? snap(String(e?.note ?? ''), typed) : String(e?.note ?? ''))).slice(0, 100);  // a slip's or alert's shop
-    if (!['expense', 'income'].includes(kind) || !(amount > 0 && amount < 1e12)) continue;
-    if (spendOnly && kind !== 'expense') { saved.push({received: true, kind, amount}); continue; }  // reported, never recorded
-    if (spendOnly && amount > ALERT_MAX) { saved.push({over: true, kind, amount}); continue; }  // rent, a move between own accounts: not spending to track
+    if (!['expense', 'income'].includes(kind) || !(amount > 0 && amount < 1e12)) return;
+    if (spendOnly && kind !== 'expense') return {received: true, kind, amount};  // reported, never recorded
+    if (spendOnly && amount > ALERT_MAX) return {over: true, kind, amount};  // rent, a move between own accounts: not spending to track
     const ts = validTs(e.datetime) ? e.datetime : now;
-    if (auto && e.cancel && kind === 'expense') {  // a voided or cancelled payment takes out the matching entry from the last day
-      const hit = await q(env, "SELECT id, note FROM entries WHERE user_id = ? AND kind = 'expense' AND amount = ? AND ts >= ? ORDER BY ts DESC, id DESC LIMIT 1",
-        u.id, amount, shiftTs(now, -24 * 60)).first();
-      if (hit) await q(env, 'DELETE FROM entries WHERE id = ? AND user_id = ?', hit.id, u.id).run();
-      saved.push({cancelled: !!hit, kind, amount, note: hit?.note || note});
-      continue;
-    }
+    if (auto && e.cancel && kind === 'expense') return {cancelled: null, kind, amount, note};  // done below
     // A slip's or alert's shop, kept with the entry so that renaming it in the app is learned too (rememberName). Once the user
     // has given a shop the same name of their own twice in a row, that name is used from then on, without asking. Not for a
     // name that may stand for many places (a payment service such as LINE MAN, a code): its last answer is only offered.
     const shop = auto ? note : null, own = shop && s.names?.[shop];
     const renamed = typeof own === 'string' && own !== shop && s.name_times?.[shop] >= 2 && e.party !== 'unclear' && !vagueName(shop);
     if (renamed) note = own;
-    // the same payment already recorded (same amount and name within 2 hours, e.g. its slip and then its alert) isn't added
-    // again; only for a single payment, since a receipt can list the same item twice
-    const dup = auto && found.length === 1 && await q(env, `SELECT id, note FROM entries WHERE user_id = ? AND kind = ? AND amount = ?
-      AND note = ? COLLATE NOCASE AND ts BETWEEN ? AND ? LIMIT 1`, u.id, kind, amount, note, shiftTs(ts, -120), shiftTs(ts, 120)).first();
-    if (dup) { saved.push({dup: true, id: dup.id, kind, amount, note: dup.note}); continue; }
+    const learnChannel = chans.length && kind === 'expense' && note;
+    const [dup, before] = await Promise.all([
+      // the same payment already recorded (same amount and name within 2 hours, e.g. its slip and then its alert) isn't added
+      // again; only for a single payment, since a receipt can list the same item twice
+      auto && found.length === 1 && q(env, `SELECT id, note FROM entries WHERE user_id = ? AND kind = ? AND amount = ?
+        AND note = ? COLLATE NOCASE AND ts BETWEEN ? AND ? LIMIT 1`, u.id, kind, amount, note, shiftTs(ts, -120), shiftTs(ts, 120)).first(),
+      // the same item's earlier entries, newest first: what it was filed under (when memory is on) and how it was paid
+      s.memory || learnChannel ? all(env, `SELECT category_id, channel_id FROM entries
+        WHERE user_id = ? AND kind = ? AND note = ? COLLATE NOCASE ORDER BY id DESC LIMIT 10`, u.id, kind, note) : [],
+    ]);
+    if (dup) return {dup: true, id: dup.id, kind, amount, note: dup.note};
     const mine = cats.filter(c => c.kind === kind);
     let cat = mine.find(c => c.name === e.category) || mine.at(-1), memory = renamed ? 1 : 0;
-    // the same item's earlier entries, newest first: what it was filed under (when memory is on) and how it was paid
-    const learnChannel = chans.length && kind === 'expense' && note;
-    const before = s.memory || learnChannel ? await all(env, `SELECT category_id, channel_id FROM entries
-      WHERE user_id = ? AND kind = ? AND note = ? COLLATE NOCASE ORDER BY id DESC LIMIT 10`, u.id, kind, note) : [];
     if (s.memory) {
       const remembered = before[0] && mine.find(c => c.id === before[0].category_id);
       if (remembered) [cat, memory] = [remembered, 1];
@@ -397,10 +403,20 @@ async function record(env, u, parts, cats, chans, {extra = '', auto = false, spe
       const usual = previous && last.channel_id === previous.channel_id && chans.find(c => c.id === last.channel_id);
       if (usual) [chan, memory] = [usual, 1];
     }
-    const {meta} = await q(env, 'INSERT INTO entries (user_id, ts, kind, amount, category_id, note, channel_id, memory, shop) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
-      u.id, ts, kind, amount, cat?.id ?? null, note, chan?.id ?? null, memory, shop).run();
     const colour = cat ? cat.color || (kind === 'income' ? INCOME_COLOUR : PAL[cats.filter(c => c.kind === 'expense').indexOf(cat) % PAL.length]) : '#A9A9B0';
-    saved.push({id: meta.last_row_id, ts, kind, amount, note, memory, colour, category: cat?.name ?? 'อื่นๆ', emoji: cat?.emoji, channel: chan?.name ?? '', party: e.party, renamed});
+    const entry = {ts, kind, amount, note, memory, colour, category: cat?.name ?? 'อื่นๆ', emoji: cat?.emoji, channel: chan?.name ?? '', party: e.party, renamed};
+    adds.set(entry, q(env, 'INSERT INTO entries (user_id, ts, kind, amount, category_id, note, channel_id, memory, shop) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+      u.id, ts, kind, amount, cat?.id ?? null, note, chan?.id ?? null, memory, shop));
+    return entry;
+  };
+  const adds = new Map();  // a new entry -> the statement that adds it
+  const saved = (await Promise.all(found.map(plan))).filter(Boolean), fresh = saved.filter(e => adds.has(e));  // in the order found
+  if (fresh.length) (await env.DB.batch(fresh.map(e => adds.get(e)))).forEach((r, i) => { fresh[i].id = r.meta.last_row_id; });
+  for (const e of saved.filter(e => e.cancelled === null)) {  // a voided or cancelled payment takes out the matching entry from the last day
+    const hit = await q(env, "SELECT id, note FROM entries WHERE user_id = ? AND kind = 'expense' AND amount = ? AND ts >= ? ORDER BY ts DESC, id DESC LIMIT 1",
+      u.id, e.amount, shiftTs(now, -24 * 60)).first();
+    if (hit) await q(env, 'DELETE FROM entries WHERE id = ? AND user_id = ?', hit.id, u.id).run();
+    Object.assign(e, {cancelled: !!hit, note: hit?.note || e.note});
   }
   return saved;
 }
@@ -714,11 +730,12 @@ async function setCategory(env, u, p, catId) {
 
 // Ask the pending entry's name, then (a big bank alert) the user's share, then its category if it landed in อื่นๆ; once
 // all are answered or skipped, close the follow-up and show the saved card.
-async function nextStep(env, origin, u, done) {
-  const p = {...settings(u).pending, ...done, wait: undefined}, id = p.ids[0];  // answered or asked: no longer waiting for a bill
+async function nextStep(env, origin, u, done, pending = settings(u).pending) {
+  const p = {...pending, ...done, wait: undefined}, id = p.ids[0];  // answered or asked: no longer waiting for a bill
   const step = !p.named ? 'name' : p.share && !p.shared ? 'share' : !p.filed && await unsureCategory(env, u, id) ? 'category' : null;
-  await saveSettings(env, u, {pending: step ? p : null});
-  return step === 'name' ? askName(env, origin, u, p) : step === 'share' ? askShare(env, origin, u, p) : step === 'category' ? askCategory(env, origin, u, p) : entryCard(env, origin, u, id);
+  const [, card] = await Promise.all([saveSettings(env, u, {pending: step ? p : null}),  // saved while the card is made
+    step === 'name' ? askName(env, origin, u, p) : step === 'share' ? askShare(env, origin, u, p) : step === 'category' ? askCategory(env, origin, u, p) : entryCard(env, origin, u, id)]);
+  return card;
 }
 
 // File a named slip by its name: a name used before keeps that category (when memory is on), otherwise the fast model
@@ -790,9 +807,11 @@ async function handleEvent(env, origin, ev, later = []) {
   download?.catch(() => {});  // handled where it's awaited
   // the user, their recurring entries and, for a message, the categories and channels it is filed under are read at the
   // same time: one wait for the database before the model is asked instead of three
-  const lists = ev.type === 'message' ? readLists(env, ev.source.userId) : null;
+  const uid = ev.source.userId;
+  const lists = ev.type === 'message' ? early(env, () => readLists(env, uid)) : null;
   lists?.catch(() => {});  // handled where it's awaited
-  const [u, recurring] = await Promise.all([getUser(env, ev.source.userId, true), all(env, 'SELECT * FROM recurring WHERE user_id = ?', ev.source.userId)]);
+  const [known, recurring] = await early(env, () => Promise.all([getUser(env, uid), all(env, 'SELECT * FROM recurring WHERE user_id = ?', uid)]));
+  const u = known || await getUser(env, uid, true);
   await applyRecurring(env, u, recurring);
   later.push(() => ensureMenu(env, origin, u));
   if (ev.type === 'follow') {
@@ -861,16 +880,16 @@ async function handleEvent(env, origin, ev, later = []) {
     const e = saved[0];
     let cash = e.kind === 'expense' && chans.find(c => c.type === 'cash');
     if (e.kind === 'expense' && !cash) cash = {id: (await q(env, "INSERT INTO channels (user_id, name, type) VALUES (?, 'เงินสด', 'cash')", u.id).run()).meta.last_row_id};
-    await q(env, 'UPDATE entries SET channel_id = ? WHERE id = ? AND user_id = ?', cash ? cash.id : null, e.id, u.id).run();
+    const paid = q(env, 'UPDATE entries SET channel_id = ? WHERE id = ? AND user_id = ?', cash ? cash.id : null, e.id, u.id).run();
     const named = ['business', 'unclear'].includes(e.party) && e.note;
     // a clear shop or restaurant name is name enough, and so is one the user has already said is right
     if (named && (e.renamed || settings(u).names?.[e.note] === e.note || (e.party === 'business' && !vagueName(e.note)))) {
-      if (pendingOf(u)) await saveSettings(env, u, {pending: null});  // an earlier slip's question would take the next message
+      await Promise.all([paid, pendingOf(u) && saveSettings(env, u, {pending: null})]);  // an earlier slip's question would take the next message
       return [await entryCard(env, origin, u, e.id)];
     }
     const p = {ids: [e.id], until: Date.now() + 10 * 60e3, ...(named ? {shown: e.note} : {})};
-    await saveSettings(env, u, {pending: p});
-    return [await askName(env, origin, u, p)];
+    const [ask] = await Promise.all([askName(env, origin, u, p), saveSettings(env, u, {pending: p}), paid]);
+    return [ask];
   }
   return saved.length ? confirm(env, origin, u, saved, chans) : [textMsg(HELP)];
 }
@@ -888,7 +907,6 @@ async function webhook(request, env, ctx) {
         let msgs;
         const later = [];
         try {
-          await init(env);  // only now, so the dots above don't wait for a new instance's schema check
           msgs = await handleEvent(env, origin, ev, later);
         } catch (e) {
           console.error(e);
@@ -1075,8 +1093,7 @@ async function askAboutAlert(env, origin, u, e) {
     await lineApi(env, '/v2/bot/message/push', {to: u.id, messages: [await askBillWait(env, origin, u, p)]}).catch(console.error);  // says it waits
     return 'wait';
   }
-  await saveSettings(env, u, {pending: p});
-  const ask = await nextStep(env, origin, u, {});  // the first open question: name, share or category
+  const ask = await nextStep(env, origin, u, {}, p);  // the first open question: name, share or category
   return lineApi(env, '/v2/bot/message/push', {to: u.id, messages: [ask]}).then(() => 'asked', err => (console.error(err), false));
 }
 
@@ -1144,7 +1161,7 @@ async function retryAlerts(env, origin, u) {
 
 async function notify(request, env, url) {
   const key = url.searchParams.get('k') || (request.headers.get('Authorization') || '').replace(/^Bearer /, '');
-  const u = request.method === 'POST' && key.includes('.') && await getUser(env, key.slice(0, key.lastIndexOf('.')));
+  const u = request.method === 'POST' && key.includes('.') && await early(env, () => getUser(env, key.slice(0, key.lastIndexOf('.'))));
   const s = u && settings(u), a = enc.encode(s?.notify_key || ''), b = enc.encode(key);
   if (!a.length || a.length !== b.length || !crypto.subtle.timingSafeEqual(a, b)) {
     return new Response('ลิงก์ไม่ถูกต้อง คัดลอกใหม่จากแอปป้าคีน → ตั้งค่า', {status: 401});
@@ -1160,11 +1177,12 @@ async function notify(request, env, url) {
   // the same alert can come twice; an exact repeat within 10 minutes is skipped (only its hash is kept)
   const hash = hex(await crypto.subtle.digest('SHA-256', enc.encode(text)));
   if (s.last_notify?.hash === hash && Date.now() - s.last_notify.at < 10 * 60e3) return say('รายการนี้จดไปแล้ว');
-  await saveSettings(env, u, {last_notify: {hash, at: Date.now()}});
+  const noted = saveSettings(env, u, {last_notify: {hash, at: Date.now()}}).catch(console.error);  // saved while the alert is read
   let saved, asked;
   try {
-    ({saved, asked} = await recordAlert(env, url.origin, u, text));
+    [{saved, asked}] = await Promise.all([recordAlert(env, url.origin, u, text), noted]);
   } catch (e) {
+    await noted;
     console.error(e);
     if (![429, 503].includes(e.status)) return say(FAIL, 503);
     // the model is busy: the alert is kept and the scheduled job tries it again, so the payment isn't lost
@@ -1189,14 +1207,13 @@ export default {
     if (!env.LINE_CHANNEL_SECRET || !env.LINE_CHANNEL_ACCESS_TOKEN || !env.GEMINI_API_KEY) return new Response('secrets not set', {status: 503});
     // the webhook answers LINE and starts the typing dots first, and checks the schema before its own work
     if (request.method === 'POST' && url.pathname === '/webhook') return webhook(request, env, ctx);
-    await init(env);
     if (!url.pathname.startsWith('/api/')) return new Response('not found', {status: 404});
     if (url.pathname === '/api/notify') return notify(request, env, url);
     const uid = await checkToken(env, (request.headers.get('Authorization') || '').replace(/^Bearer /, ''));
     // opening the app reads its data alongside the user: one wait for the database instead of two
-    const state = uid && request.method === 'GET' && url.pathname === '/api/state' ? readState(env, uid) : null;
+    const state = uid && request.method === 'GET' && url.pathname === '/api/state' ? early(env, () => readState(env, uid)) : null;
     state?.catch(() => {});  // handled in api()
-    const u = uid && await getUser(env, uid);
+    const u = uid && await early(env, () => getUser(env, uid));
     if (!u) return new Response(null, {status: 401});
     // opening the app also refreshes the chat menu, so it does not depend on the user sending a message
     if (url.pathname === '/api/state') ctx.waitUntil(ensureMenu(env, url.origin, {...u}).catch(console.error));

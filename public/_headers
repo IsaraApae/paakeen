@@ -6,6 +6,17 @@
   X-Frame-Options: DENY
   Content-Security-Policy: frame-ancestors 'none'
 
-# The pictures' addresses carry ?v=CHAR_VERSION, so they can be kept for good
+# The app's page: Cloudflare sends it with no ETag, so each open was a full download. Phones now open the copy they have
+# (straight away for 5 minutes; after that where stale-while-revalidate is supported, fetching the new one behind it)
+/
+  Cache-Control: public, max-age=300, stale-while-revalidate=604800
+
+# The addresses of these carry ?v= (a hash, CHAR_VERSION or a number), so they can be kept for good
+/report.js
+  Cache-Control: public, max-age=31536000, immutable
+/categories.js
+  Cache-Control: public, max-age=31536000, immutable
+/setup/*
+  Cache-Control: public, max-age=31536000, immutable
 /chars/*
   Cache-Control: public, max-age=31536000, immutable

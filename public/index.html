@@ -40,8 +40,9 @@ const chartjs = token && document.head.appendChild(Object.assign(document.create
   integrity: 'sha512-vMRyUfXe50uUhhDC+fk6UYBA/1VPj+I7Jn+wK0A3+wSVeUgT9OCz/xoF2M8KFvrmUOlb4Anv0FQUw8NafuzYPw==',
 }));
 </script>
-<link rel="preload" href="/categories.js" as="script">
-<link rel="preload" href="/report.js" as="script">  <!-- its tag is at the end of this long page, found only once nearly all of it is in -->
+<!-- ?v= is each file's own hash, so phones can keep it for good (_headers); npm run check says the new one after an edit -->
+<link rel="preload" href="/categories.js?v=b484411b" as="script">
+<link rel="preload" href="/report.js?v=d1fb39aa" as="script">  <!-- its tag is at the end of this long page, found only once nearly all of it is in -->
 <style>
 /* Solid white cards with soft shadows on a plain background; the red gradient is kept for the + button */
 :root {
@@ -411,8 +412,8 @@ dialog.alert .kp-keys button { height: 48px; }
 <dialog id="dlg"></dialog>
 <dialog id="pick"></dialog>
 <div id="toast" role="status"></div>
-<script src="/categories.js"></script>
-<script src="/report.js"></script>
+<script src="/categories.js?v=b484411b"></script>
+<script src="/report.js?v=d1fb39aa"></script>
 <script>
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]));
