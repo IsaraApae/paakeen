@@ -236,7 +236,7 @@ async function ensureMenu(env, origin, u) {
 // Reading a receipt or a short message needs little reasoning, and thinking is most of a reply's wait. Gemini 3.x Flash
 // models think at medium by default: ask for the least they allow; 2.5 takes a budget instead. A model that rejects
 // the setting (400) is retried without it and remembered for this isolate.
-const thinking = m => m.startsWith('gemini-2.5') ? {thinkingBudget: 0} : {thinkingLevel: m.includes('lite') ? 'minimal' : 'low'};
+const thinking = m => m.startsWith('gemini-2.5') ? {thinkingBudget: 0} : {thinkingLevel: /lite|helium/.test(m) ? 'minimal' : 'low'};
 const noThinkingConfig = new Set();
 
 async function gemini(env, parts, system) {
