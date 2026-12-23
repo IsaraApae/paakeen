@@ -23,7 +23,7 @@ Every period gets a report: รวมรายจ่าย, รายรับ�
 
 ## In the LINE chat
 
-The cards and the chat menu are drawn in the web app's style: its white cards, grey boxes, category badges and red buttons, and the menu carries the app's own + button and menu bar. Cards also carry a hamster with a mood to match, from all 16 in the pack: writing an entry down (shocked at ฿1,000 or more), overjoyed at income, suspicious of an unclear shop name, cheeky when asking what a payment was for, weighing up a category, hugging a little one when asking about your share, calm while waiting for a Bill Splitter bill, smug or crying over the month, and so on. The web app stays plain, without the hamster.
+The cards and the chat menu are drawn in the web app's style: its white cards, grey boxes, category badges and red buttons, and the menu carries the app's own + button, rows and menu bar, at the size they have in the app. Cards also carry a hamster with a mood to match, from all 16 in the pack: writing an entry down (shocked at ฿1,000 or more), overjoyed at income, suspicious of an unclear shop name, cheeky when asking what a payment was for, weighing up a category, hugging a little one when asking about your share, calm while waiting for a Bill Splitter bill, smug or crying over the month, and so on. The web app stays plain, without the hamster.
 
 <p>
   <img src="docs/line-cards.jpg" width="200" alt="LINE cards: a slip question and saved entries">
