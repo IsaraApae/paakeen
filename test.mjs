@@ -288,6 +288,9 @@ try {
   for (const [ts, kind, amount, note] of [[`${day(1)} 09:00`, 'income', 1000, 'เงินเดือน'], [`${day(1)} 12:00`, 'expense', 250, 'กาแฟ'], [`${day(2)} 12:00`, 'expense', 250, 'กาแฟ'], [`${day(3)} 12:00`, 'expense', 250, 'กาแฟ']]) {
     await api(t3, 'POST', 'entries', {ts, kind, amount, note, category_id: kind === 'expense' ? food : null});
   }
+  // an entry added in the web app shows its saved card in LINE
+  for (let i = 0; i < 50 && !pushes.some(p => p.to === 'u3' && /จดรายรับแล้ว.*เงินเดือน/.test(JSON.stringify(p))); i++) await sleep(100);
+  assert.equal(pushes.filter(p => p.to === 'u3' && /จดรายรับแล้ว.*เงินเดือน/.test(JSON.stringify(p))).length, 1);
   const report = JSON.stringify((await say('รายงาน', 'u3'))[0]);
   for (const part of ['รายงานประจำเดือน', 'รวมรายจ่าย', '฿750', 'รายรับทั้งหมด', '฿1,000', 'เหลือเก็บ • อัตราการเก็บออม', '฿250 • 25%', 'เงินหมดไปกับอะไร', 'อาหาร', 'บทวิเคราะห์', 'ถึงเกณฑ์ 20%', '“กาแฟ” 3 ครั้ง', '/chars/great.png']) assert.ok(report.includes(part), part);
   for (const c of report.matchAll(/"(?:color|backgroundColor)":"([^"]*)"/g)) assert.match(c[1], /^#[0-9A-Fa-f]{6}([0-9A-Fa-f]{2})?$/);
@@ -318,11 +321,11 @@ try {
   const menusBefore = menus.length;
   await fetch(base + '/__scheduled');
   await fetch(base + '/__scheduled');
-  for (let i = 0; i < 50 && !pushes.length; i++) await sleep(100);
+  for (let i = 0; i < 50 && !pushes.some(p => p.messages[0].type === 'text'); i++) await sleep(100);
   await sleep(500);
   assert.deepEqual(pushes.filter(p => p.messages[0].type === 'text' && p.to !== 'u3').map(p => p.to), ['u2']);
   // the new period's first day: last period's report arrives once, however many runs there are
-  assert.equal(pushes.filter(p => p.to === 'u3' && p.messages[0].type === 'flex').length, 1);
+  assert.equal(pushes.filter(p => p.to === 'u3' && /รายงานประจำเดือน/.test(JSON.stringify(p))).length, 1);
   assert.equal(menus.length, menusBefore);  // the scheduled job leaves up-to-date menus alone
 
   // notifications from an iPhone Shortcut: a wrong link is refused, a bank alert is recorded once, a chat never reaches the model
@@ -364,11 +367,12 @@ try {
   assert.equal(pushes.at(-1).messages[0].quickReply.items[0].action.label, 'ข้าวเหนียวหมูปิ้ง');
   entries = [{kind: 'expense', amount: 1, category: 'อาหาร', note: 'ข้าวเหนียวหมูปิ้ง'}];
   await say('ข้าวเหนียวหมูปิ้ง');
-  // a clear shop name is not asked about
+  // a clear shop name is not asked about: its saved card is sent instead
   const quiet = pushes.length;
   entries = [{kind: 'expense', amount: 89, category: 'อาหาร', note: 'Starbucks', party: 'business'}];
   assert.doesNotMatch((await hook2(link, {text: 'จ่าย 89.00 บาท Starbucks'}))[1], /ถาม/);
-  assert.equal(pushes.length, quiet);
+  for (let i = 0; i < 50 && pushes.length === quiet; i++) await sleep(100);
+  assert.match(JSON.stringify(pushes.slice(quiet)), /จดรายจ่ายแล้ว.*Starbucks/);
   // a card's merchant line loses its branch, city, country and store number
   for (const [shown, kept, amount] of [['STARBUCKS - SIAM PARAGON BANGKOK TH', 'STARBUCKS', 95], ['KFC @ Central World', 'KFC', 159], ['7-ELEVEN 12345', '7-ELEVEN', 42]]) {
     entries = [{kind: 'expense', amount, category: 'อาหาร', note: shown, party: 'business'}];
@@ -391,7 +395,16 @@ try {
   const third = (await api(t1, 'GET', 'state')).entries.find(x => x.amount === 203);
   await api(t1, 'PUT', `entries/${third.id}`, {note: 'After You สยาม'});
   assert.equal((await afterYou(4))[1], 'ป้าจดแล้ว: -฿204 AFTER YOU (ขนมหวาน)');
-  assert.equal(pushes.length, quiet);  // none of these were asked about
+  for (let i = 0; i < 50 && pushes.length < quiet + 8; i++) await sleep(100);
+  assert.equal(pushes.length, quiet + 8);  // one saved card each
+  assert.ok(pushes.slice(quiet).every(p => p.messages.length === 1 && !p.messages[0].quickReply));  // none of these were asked about
+  // with short text confirmations, the card is a line of text
+  await api(t1, 'PUT', 'settings', {confirm: 'text'});
+  entries = [{kind: 'expense', amount: 88, category: 'อาหาร', note: 'Starbucks', party: 'business'}];
+  await hook2(link, {text: 'จ่าย 88.00 บาท Starbucks'});
+  for (let i = 0; i < 50 && pushes.length < quiet + 9; i++) await sleep(100);
+  assert.deepEqual(pushes.at(-1).messages, [{type: 'text', text: 'จดรายจ่ายแล้ว: Starbucks ฿88'}]);
+  await api(t1, 'PUT', 'settings', {confirm: 'card'});
   // over ฿500: asked for the user's share; a split button or a typed amount lowers it
   entries = [{kind: 'expense', amount: 1275, category: 'อาหาร', note: 'YOSHINOYA(CHAMCHURI SQ', party: 'business'}];  // the branch is dropped
   assert.match((await hook2(link, {text: 'มีการใช้บัตร THB 1,275.00 YOSHINOYA'}))[1], /ป้าถามต่อใน LINE/);
@@ -445,6 +458,18 @@ try {
   entries = [{kind: 'expense', amount: 6000, category: 'อื่นๆ', note: 'ค่าเช่า', party: 'person'}];
   assert.deepEqual(await hook2(link, {text: 'โอนเงิน 6,000.00 บาท'}), [200, 'ไม่จด ฿6,000 (เกิน ฿5,000)']);
   assert.equal((await api(t1, 'GET', 'state')).entries.filter(e => e.note === 'ค่าเช่า').length, 0);
+  // the model finds nothing in a bank's cut-off banner that says money was spent: recorded anyway, and asked about in LINE
+  entries = [];
+  let missFrom = pushes.length;
+  assert.equal((await hook2(link, {text: 'KBank Live\nคงเหลือ 9,000.00 บาท จำนวนเงิน 48.50 บาท จากบัญชี X-1234'}))[1], 'ป้าจดแล้ว: -฿48.5  (อื่นๆ) · ป้าถามต่อใน LINE นะ');
+  const missedQ = pushes.slice(missFrom).find(p => /ค่าอะไรจ๊ะ/.test(JSON.stringify(p)));
+  assert.ok(missedQ);
+  await hook({type: 'postback', postback: {data: missedQ.messages[0].quickReply.items.at(-1).action.data}});  // ไม่ต้องจด
+  // but not a code, a declined payment, a bill reminder, an offer or a chat about money
+  for (const text of ['รหัส OTP 123456 ชำระเงิน 48.00 บาท', 'บัตรเสริม รายการ 48.00 บาท ไม่สำเร็จ', 'ครบกำหนดชำระ 4,800.00 บาท', 'ใช้จ่ายครบ 800 บาท รับส่วนลด', 'แม่: ข้าว 48 บาท']) {
+    assert.deepEqual(await hook2(link, {text}), [200, ''], text);
+  }
+  assert.ok(!(await api(t1, 'GET', 'state')).entries.some(e => e.amount === 48.5 || e.amount === 48));
   // a card's void alert takes the payment out again
   entries = [{kind: 'expense', amount: 250, category: 'อาหาร', note: 'ร้านข้าวมันไก่', cancel: true}];
   assert.equal((await hook2(link, {text: 'VOID 250.00 บาท ร้านข้าวมันไก่'}))[1], 'ป้าลบรายการที่ยกเลิกแล้ว: -฿250 ร้านข้าวมันไก่');
