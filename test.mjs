@@ -141,25 +141,24 @@ try {
   const skip = asked.quickReply.items.at(-1).action;
   assert.equal(skip.label, 'ข้าม');
   assert.match((await hook({type: 'postback', postback: {data: skip.data}}))[0].text, /ไม่ระบุช่องทาง/);
-  // an item paid the same way the last two times is filed that way without asking
+  // every bill is asked about; the channel used last time for the same item is filled in and offered first
   const iced = () => say('ชาเย็น 45'), pickChannel = (msgs, name) => hook({type: 'postback', postback: {data: msgs.find(m => m.quickReply).quickReply.items.find(i => i.action.label === name).action.data}});
   entries = [{kind: 'expense', amount: 45, category: 'เครื่องดื่ม', note: 'ชาเย็น'}];
-  for (let i = 0; i < 2; i++) {
-    const msgs = await iced();
-    assert.ok(msgs.some(m => m.quickReply), `asked the ${i ? 'second' : 'first'} time`);
-    await pickChannel(msgs, 'KTC');
-  }
+  await pickChannel(await iced(), 'KTC');
   let learned = await iced();
-  assert.equal(learned.some(m => m.quickReply), false);
   assert.match(JSON.stringify(learned[0]), /เครื่องดื่ม · KTC · จำจากครั้งก่อน/);
-  assert.equal((await api(t1, 'GET', 'state')).entries.filter(e => e.note === 'ชาเย็น').map(e => e.channel_id).filter(Boolean).length, 3);
-  // a channel said in the message wins over the habit, and breaks it: the next one is asked about again
+  assert.match(learned.at(-1).text, /ช่องทางไหน.*ตอนนี้ป้าจดเป็น KTC/);
+  assert.equal(learned.at(-1).quickReply.items[0].action.label, 'KTC');
+  // skipping keeps it
+  assert.match((await hook({type: 'postback', postback: {data: learned.at(-1).quickReply.items.at(-1).action.data}}))[0].text, /KTC ตามเดิม/);
+  assert.equal((await api(t1, 'GET', 'state')).entries.filter(e => e.note === 'ชาเย็น').map(e => e.channel_id).filter(Boolean).length, 2);
+  // a channel said in the message is not asked about, and is the one remembered next time
   entries = [{kind: 'expense', amount: 45, category: 'เครื่องดื่ม', note: 'ชาเย็น', channel: 'เงินสด'}];
   learned = await say('ชาเย็น 45 เงินสด');
   assert.equal(learned.some(m => m.quickReply), false);
   assert.match(JSON.stringify(learned[0]), /เครื่องดื่ม · เงินสด/);
   entries = [{kind: 'expense', amount: 45, category: 'เครื่องดื่ม', note: 'ชาเย็น'}];
-  assert.ok((await iced()).some(m => m.quickReply));
+  assert.match((await iced()).at(-1).text, /ตอนนี้ป้าจดเป็น เงินสด/);
   // nor is it learned while channels aren't tracked
   await api(t1, 'PUT', 'settings', {track_channel: false});
   assert.doesNotMatch(JSON.stringify((await iced())[0]), /KTC|เงินสด/);
@@ -470,6 +469,56 @@ try {
     assert.deepEqual(await hook2(link, {text}), [200, ''], text);
   }
   assert.ok(!(await api(t1, 'GET', 'state')).entries.some(e => e.amount === 48.5 || e.amount === 48));
+  // while channels are tracked, alerts, slips and entries added in the app ask how they were paid too, under the saved card
+  await api(t1, 'PUT', 'settings', {track_channel: true});
+  const nextPush = async n => { for (let i = 0; i < 50 && pushes.length <= n; i++) await sleep(100); return pushes[n].messages; };
+  const ways = async () => { const st = await api(t1, 'GET', 'state'); return e => st.channels.find(c => c.id === st.entries.find(e).channel_id)?.name; };
+  let at = pushes.length;
+  entries = [{kind: 'expense', amount: 91, category: 'อาหาร', note: 'Sizzler', party: 'business'}];
+  await hook2(link, {text: 'จ่าย THB 91.00 Sizzler'});
+  let paidQ = await nextPush(at);
+  assert.equal(paidQ.length, 2);  // the card and the question, in one push message
+  assert.match(paidQ[1].text, /^จ่ายด้วยช่องทางไหนจ๊ะ\?$/);
+  await pickChannel(paidQ, 'KTC');
+  assert.equal((await ways())(e => e.amount === 91), 'KTC');
+  // a known bank says how it was paid, whatever the model or the last time says, and isn't asked about
+  for (const [text, amount, want] of [['KTC\nบัตร 1234 THB 71.00 Sizzler', 71, 'KTC'], ['มีการใช้งานบัตรยูโอบี THB 72.00 Sizzler', 72, 'UOB'], ['KBank Live\n73.00 บาท จากบัญชี X-1 ไปยัง KTC', 73, 'เงินสด'],
+    ['รายการ 74.00 บาท จากบัญชี X-1', 74, 'เงินสด'], ['บัตรเสริม 75.00 บาท Sizzler', 75, 'KTC']]) {
+    at = pushes.length;
+    entries = [{kind: 'expense', amount, category: 'อาหาร', note: 'Sizzler', party: 'business', channel: 'UOB'}];
+    await hook2(link, {text});
+    assert.equal((await nextPush(at)).length, 1, text);
+    assert.equal((await ways())(e => e.amount === amount), want, text);
+  }
+  // the same for one that is named in LINE first: that name's last channel (KTC) doesn't replace the bank's
+  entries = [{kind: 'expense', amount: 76, category: 'อาหาร', note: '', party: 'unknown'}];
+  await hook2(link, {text: 'KBank Live 76.00 บาท จากบัญชี X-1'});
+  await api(t1, 'POST', 'entries', {ts: '2026-01-03 10:00', kind: 'expense', amount: 77, note: 'Sizzler', channel_id: (await api(t1, 'GET', 'state')).channels.find(c => c.name === 'KTC').id});
+  paidQ = await say('Sizzler');
+  assert.equal(paidQ.length, 1);
+  assert.equal((await ways())(e => e.amount === 76), 'เงินสด');
+  await api(t1, 'POST', 'entries', {ts: '2026-01-03 10:00', kind: 'expense', amount: 78, note: 'Sizzler', channel_id: (await api(t1, 'GET', 'state')).channels.find(c => c.name === 'KTC').id});
+  await sleep(300);
+  // a slip paid to the same shop: last time's channel instead of cash, and asked
+  entries = [{kind: 'expense', amount: 92, category: 'อาหาร', note: 'Sizzler', party: 'business'}];
+  paidQ = await hook({type: 'message', message: {type: 'image', id: '60'}});
+  assert.match(JSON.stringify(paidQ[0]), /Sizzler.*KTC/);
+  assert.match(paidQ[1].text, /ตอนนี้ป้าจดเป็น KTC/);
+  // an alert that is named in LINE gets the channel that name had last time, and then asks
+  at = pushes.length;
+  entries = [{kind: 'expense', amount: 93, category: 'อาหาร', note: '', party: 'unknown'}];
+  await hook2(link, {text: 'ชำระเงิน 93.00 บาท'});
+  assert.match(JSON.stringify(await nextPush(at)), /ค่าอะไรจ๊ะ/);
+  paidQ = await say('Sizzler');
+  assert.match(paidQ.at(-1).text, /ตอนนี้ป้าจดเป็น KTC/);
+  assert.equal((await ways())(e => e.amount === 93), 'KTC');
+  // added in the app: asked, unless the channel was picked there
+  at = pushes.length;
+  await api(t1, 'POST', 'entries', {ts: '2026-01-03 10:00', kind: 'expense', amount: 94, note: 'แอป'});
+  assert.match((await nextPush(at)).at(-1).text, /^จ่ายด้วยช่องทางไหนจ๊ะ\?$/);
+  await api(t1, 'POST', 'entries', {ts: '2026-01-03 10:00', kind: 'expense', amount: 95, note: 'แอป', channel_id: (await api(t1, 'GET', 'state')).channels[0].id});
+  assert.equal((await nextPush(at + 1)).length, 1);
+  await api(t1, 'PUT', 'settings', {track_channel: false});
   // a card's void alert takes the payment out again
   entries = [{kind: 'expense', amount: 250, category: 'อาหาร', note: 'ร้านข้าวมันไก่', cancel: true}];
   assert.equal((await hook2(link, {text: 'VOID 250.00 บาท ร้านข้าวมันไก่'}))[1], 'ป้าลบรายการที่ยกเลิกแล้ว: -฿250 ร้านข้าวมันไก่');

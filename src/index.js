@@ -341,8 +341,9 @@ const readLists = (env, uid) => Promise.all([all(env, 'SELECT * FROM categories 
 
 // Ask the model for entries, validate them, save them. Returns the saved entries.
 // auto: a slip or a forwarded notification, where one payment can arrive twice (a slip and the bank's alert) and a card
-// payment can be cancelled later; extra: more instructions for the model; missed: the entry to use if the model finds none
-async function record(env, u, parts, cats, chans, {extra = '', auto = false, spendOnly = false, missed} = {}) {
+// payment can be cancelled later; extra: more instructions for the model; missed: the entry to use if the model finds none;
+// bank: the payment channel the alert's bank stands for (bankChannel), which nothing else overrides
+async function record(env, u, parts, cats, chans, {extra = '', auto = false, spendOnly = false, missed, bank} = {}) {
   const s = settings(u), now = localNow(s);
   if (!s.track_channel) chans = [];
   const names = kind => cats.filter(c => c.kind === kind).map(c => c.name).join(', ');
@@ -395,17 +396,16 @@ async function record(env, u, parts, cats, chans, {extra = '', auto = false, spe
       const remembered = before[0] && mine.find(c => c.id === before[0].category_id);
       if (remembered) [cat, memory] = [remembered, 1];
     }
-    // How it was paid: as the message says. Otherwise, when the last two times this item had a payment channel it was the
-    // same one, that one again, so the bot doesn't ask a question the user always answers the same way. Paying another
-    // way once (said in the message, picked when asked, or changed in the app) makes it ask again until there is a new habit.
-    let chan = chans.find(c => c.name === e.channel);
+    // How it was paid: as the message says, otherwise as this item was paid last time. That is only filled in: ป้าคีน still
+    // asks (askChannel), unless the user said it in their own message.
+    let chan = bank || chans.find(c => c.name === e.channel);
+    const stated = !auto && !!chan;
     if (!chan && learnChannel) {
-      const [last, previous] = before.filter(r => r.channel_id != null);
-      const usual = previous && last.channel_id === previous.channel_id && chans.find(c => c.id === last.channel_id);
-      if (usual) [chan, memory] = [usual, 1];
+      const last = before.find(r => chans.some(c => c.id === r.channel_id));
+      if (last) [chan, memory] = [chans.find(c => c.id === last.channel_id), 1];
     }
     const colour = cat ? cat.color || (kind === 'income' ? INCOME_COLOUR : PAL[cats.filter(c => c.kind === 'expense').indexOf(cat) % PAL.length]) : '#A9A9B0';
-    const entry = {ts, kind, amount, note, memory, colour, category: cat?.name ?? 'อื่นๆ', emoji: cat?.emoji, channel: chan?.name ?? '', party: e.party, renamed};
+    const entry = {ts, kind, amount, note, memory, colour, category: cat?.name ?? 'อื่นๆ', emoji: cat?.emoji, channel: chan?.name ?? '', channel_id: chan?.id, stated, paid: !!bank, party: e.party, renamed};
     adds.set(entry, q(env, 'INSERT INTO entries (user_id, ts, kind, amount, category_id, note, channel_id, memory, shop) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
       u.id, ts, kind, amount, cat?.id ?? null, note, chan?.id ?? null, memory, shop));
     return entry;
@@ -499,20 +499,28 @@ function savedCard(origin, s, e, editUrl) {
   };
 }
 
-async function confirm(env, origin, u, saved, chans) {
+async function confirm(env, origin, u, saved) {
   const s = settings(u), colour = e => e.kind === 'expense' ? RED : GREEN;
   const line = e => `${e.kind === 'expense' ? '-' : '+'}${money(s, e.amount)} ${e.note} (${e.category})`;
   const msgs = [s.confirm === 'text'
     ? textMsg('จดแล้วจ้ะ\n' + saved.map(line).join('\n'))
     : flex('จดสำเร็จ: ' + saved.map(line).join(', '), await Promise.all(saved.map(async e => savedCard(origin, s, e,
       await appUrl(env, origin, u.id, `&edit=${e.id}`)))))];
-  const unknown = saved.filter(e => !e.channel && e.kind === 'expense').map(e => e.id).join(',');  // income never has a payment channel
-  if (s.track_channel && chans.length && unknown) {
-    msgs.push({...textMsg('จ่ายด้วยช่องทางไหนจ๊ะ?'), quickReply: {items: [...chans.map(c => ({
-      type: 'action', action: {type: 'postback', label: c.name.slice(0, 20), data: `ch:${unknown}:${c.id}`.slice(0, 300), displayText: c.name},
-    })), skipButton(unknown)]}});
-  }
-  return msgs;
+  return [...msgs, ...await askChannel(env, u, saved.filter(e => !e.stated).map(e => e.id))];
+}
+// How these entries were paid, asked under every saved card while channels are tracked: a list of one message, or none
+// when there is nothing to ask. A channel already filled in (last time's, the alert's, a slip's cash) comes first and
+// stays if the question is skipped. Income never has a payment channel.
+async function askChannel(env, u, ids) {
+  if (!settings(u).track_channel || !ids.length) return [];
+  const [chans, rows] = await Promise.all([all(env, 'SELECT id, name FROM channels WHERE user_id = ? ORDER BY id', u.id),
+    all(env, "SELECT id, channel_id FROM entries WHERE user_id = ? AND kind = 'expense' AND id IN (SELECT value FROM json_each(?))", u.id, JSON.stringify(ids))]);
+  if (!chans.length || !rows.length) return [];
+  const now = rows.every(e => e.channel_id === rows[0].channel_id) && chans.find(c => c.id === rows[0].channel_id), list = rows.map(e => e.id).join(',');
+  return [{...textMsg('จ่ายด้วยช่องทางไหนจ๊ะ?' + (now ? ` ตอนนี้ป้าจดเป็น ${now.name}` : '')), quickReply: {items: [
+    ...(now ? [now, ...chans.filter(c => c !== now)] : chans).map(c => ({
+      type: 'action', action: {type: 'postback', label: c.name.slice(0, 20), data: `ch:${list}:${c.id}`.slice(0, 300), displayText: c.name},
+    })), skipButton(list)]}}];
 }
 
 const statBox = (s, label, n, colour) => ({type: 'box', layout: 'vertical', flex: 1, cornerRadius: 'lg', backgroundColor: FILL, paddingAll: '12px',
@@ -595,7 +603,7 @@ const skip = data => ({type: 'action', action: {type: 'postback', label: 'ข้
 // the last button on every question about a slip or alert: don't record it at all
 const dontRecord = id => ({type: 'action', action: {type: 'postback', label: 'ไม่ต้องจด', data: `del:${id}`, displayText: 'ไม่ต้องจดรายการนี้'}});
 
-// the last quick-reply button on a channel question: leave the channel unset
+// the last quick-reply button on a channel question: leave the channel as it is
 const skipButton = ids => skip(`chskip:${ids}`);
 
 // The saved card for one entry as it is now in the database.
@@ -613,11 +621,13 @@ async function entryCard(env, origin, u, id) {
 }
 
 // Entries recorded without the chat (a bank alert, or added in the web app): their saved cards sent to LINE, after first,
-// as one push message, which is what counts toward the official account's monthly limit. A failed push is only logged.
-async function pushSaved(env, origin, u, ids, first = []) {
-  const cards = await Promise.all(ids.slice(0, 5 - first.length).map(id => entryCard(env, origin, u, id)));  // LINE takes 5 at a time
+// with the payment channel's question below them unless ask is false. All of it is one push message, which is what counts
+// toward the official account's monthly limit. A failed push is only logged.
+async function pushSaved(env, origin, u, ids, {first = [], ask = true} = {}) {
+  const channel = ask ? await askChannel(env, u, ids) : [];
+  const cards = await Promise.all(ids.slice(0, 5 - first.length - channel.length).map(id => entryCard(env, origin, u, id)));  // LINE takes 5 at a time
   const short = settings(u).confirm === 'text';
-  await lineApi(env, '/v2/bot/message/push', {to: u.id, messages: [...first, ...cards.map(c => short && c.altText ? textMsg(c.altText) : c)]});
+  await lineApi(env, '/v2/bot/message/push', {to: u.id, messages: [...first, ...cards.map(c => short && c.altText ? textMsg(c.altText) : c), ...channel]});
 }
 
 // Short all-capitals names that really are well-known brands, so vagueName leaves them alone.
@@ -738,21 +748,29 @@ async function setCategory(env, u, p, catId) {
 }
 
 // Ask the pending entry's name, then (a big bank alert) the user's share, then its category if it landed in อื่นๆ; once
-// all are answered or skipped, close the follow-up and show the saved card.
+// all are answered or skipped, close the follow-up and show the saved card, with the payment channel's question. Returns
+// the messages to send.
 async function nextStep(env, origin, u, done, pending = settings(u).pending) {
   const p = {...pending, ...done, wait: undefined}, id = p.ids[0];  // answered or asked: no longer waiting for a bill
   const step = !p.named ? 'name' : p.share && !p.shared ? 'share' : !p.filed && await unsureCategory(env, u, id) ? 'category' : null;
-  const [, card] = await Promise.all([saveSettings(env, u, {pending: step ? p : null}),  // saved while the card is made
-    step === 'name' ? askName(env, origin, u, p) : step === 'share' ? askShare(env, origin, u, p) : step === 'category' ? askCategory(env, origin, u, p) : entryCard(env, origin, u, id)]);
-  return card;
+  const [, card, channel] = await Promise.all([saveSettings(env, u, {pending: step ? p : null}),  // saved while the card is made
+    step === 'name' ? askName(env, origin, u, p) : step === 'share' ? askShare(env, origin, u, p) : step === 'category' ? askCategory(env, origin, u, p) : entryCard(env, origin, u, id),
+    step || p.paid ? [] : askChannel(env, u, [id])]);  // paid: the alert's bank said how
+  return [card, ...channel];
 }
 
 // File a named slip by its name: a name used before keeps that category (when memory is on), otherwise the fast model
-// picks one. If neither gives an answer, the category guessed from the slip itself stays.
+// picks one. If neither gives an answer, the category guessed from the slip itself stays. How that name was paid last time
+// is filled in too, unless the slip or alert said how (a slip's cash is only a guess).
 async function categoriseByName(env, u, id, name, items = '') {
   const e = await q(env, 'SELECT kind FROM entries WHERE id = ? AND user_id = ?', id, u.id).first();
   if (!e) return;
   const cats = await all(env, 'SELECT id, name FROM categories WHERE user_id = ? AND kind = ? ORDER BY sort, id', u.id, e.kind);
+  if (settings(u).track_channel && e.kind === 'expense' && !settings(u).pending?.paid) {
+    await q(env, `UPDATE entries SET channel_id = COALESCE((SELECT c.id FROM entries x JOIN channels c ON c.id = x.channel_id AND c.user_id = x.user_id
+      WHERE x.user_id = ?1 AND x.kind = 'expense' AND x.note = ?2 COLLATE NOCASE AND x.id != ?3 ORDER BY x.id DESC LIMIT 1), channel_id)
+      WHERE id = ?3 AND user_id = ?1 AND (channel_id IS NULL OR channel_id IN (SELECT id FROM channels WHERE user_id = ?1 AND type = 'cash'))`, u.id, name, id).run();
+  }
   const seen = settings(u).memory && await q(env, 'SELECT category_id FROM entries WHERE user_id = ? AND kind = ? AND note = ? COLLATE NOCASE AND id != ? ORDER BY id DESC LIMIT 1',
     u.id, e.kind, name, id).first();
   let cat = cats.find(c => c.id === seen?.category_id), memory = cat ? 1 : 0;
@@ -765,7 +783,7 @@ async function categoriseByName(env, u, id, name, items = '') {
   if (cat) await q(env, 'UPDATE entries SET category_id = ?, memory = ? WHERE id = ? AND user_id = ?', cat.id, memory, id, u.id).run();
 }
 
-// A tapped button. Returns the reply: plain text, or a whole message when the slip follow-up continues.
+// A tapped button. Returns the reply: plain text, or whole messages when the slip follow-up continues.
 async function postback(env, origin, u, data) {
   const [action, a, b] = data.split(':'), slip = pendingOf(u), mine = slip && a === String(slip.ids[0]);
   if (action === 'del' && /^\d+$/.test(a)) {
@@ -787,7 +805,10 @@ async function postback(env, origin, u, data) {
     return nextStep(env, origin, u, {filed: true});
   }
   if (action === 'catskip' && mine) return nextStep(env, origin, u, {filed: true});
-  if (action === 'chskip' && /^\d+(,\d+)*$/.test(a)) return 'ได้จ้ะ ไม่ระบุช่องทางนะ';
+  if (action === 'chskip' && /^\d+(,\d+)*$/.test(a)) {
+    const kept = await q(env, 'SELECT c.name FROM entries e JOIN channels c ON c.id = e.channel_id AND c.user_id = e.user_id WHERE e.id = ? AND e.user_id = ?', +a.split(',')[0], u.id).first();
+    return kept ? `ได้จ้ะ จดเป็น ${kept.name} ตามเดิมนะ` : 'ได้จ้ะ ไม่ระบุช่องทางนะ';
+  }
   if (action === 'ch' && /^\d+(,\d+)*$/.test(a) && /^\d+$/.test(b)) {
     const chan = await q(env, 'SELECT name FROM channels WHERE id = ? AND user_id = ?', +b, u.id).first();
     if (chan) {
@@ -831,7 +852,7 @@ async function handleEvent(env, origin, ev, later = []) {
     if (ev.postback.data === 'sum') return [await summaryMsg(env, origin, u)];
     if (ev.postback.data === 'report') return [await reportMsg(env, origin, u)];
     const reply = await postback(env, origin, u, ev.postback.data);
-    return [typeof reply === 'string' ? textMsg(reply) : reply];
+    return [typeof reply === 'string' ? textMsg(reply) : reply].flat();
   }
   if (ev.type !== 'message') return [];
   let parts;
@@ -851,7 +872,7 @@ async function handleEvent(env, origin, ev, later = []) {
     const slip = pendingOf(u);
     if (slip && slip.named && !(slip.share && !slip.shared) && !slip.filed) {  // the category question: a typed category name
       const c = await q(env, 'SELECT id FROM categories WHERE user_id = ? AND name = ? COLLATE NOCASE', u.id, text).first();
-      if (c && await setCategory(env, u, slip, c.id)) return [await nextStep(env, origin, u, {filed: true})];
+      if (c && await setCategory(env, u, slip, c.id)) return await nextStep(env, origin, u, {filed: true});
     }
     // While waiting for a bill no question has been shown, so a message counts as an answer only if it reads like one:
     // a name without an amount, or just a number for the share. "กาแฟ 60" is a new entry, as usual.
@@ -860,13 +881,13 @@ async function handleEvent(env, origin, ev, later = []) {
       const n = share;
       if (!(n > 0)) return [{...textMsg(`พิมพ์เป็นตัวเลขนะจ๊ะ เช่น ${Math.round(slip.amount / 2)} หรือเลือกด้านล่าง`), quickReply: (await askShare(env, origin, u, slip)).quickReply}];
       await setShare(env, u, slip, n);
-      return [await nextStep(env, origin, u, {shared: true})];
+      return await nextStep(env, origin, u, {shared: true});
     }
     if (slip && !slip.named && !(slip.wait && /\d\s*(บาท|฿)?$/.test(text))) {
       await env.DB.batch(slip.ids.map(id => q(env, 'UPDATE entries SET note = ? WHERE id = ? AND user_id = ?', text.slice(0, 100), id, u.id)));
       await categoriseByName(env, u, slip.ids[0], text.slice(0, 100));
       if (slip.shown) await rememberName(env, u, slip.shown, text.slice(0, 100));
-      return [await nextStep(env, origin, u, {named: true})];
+      return await nextStep(env, origin, u, {named: true});
     }
     parts = [{text}];
   } else if (media) {
@@ -885,22 +906,22 @@ async function handleEvent(env, origin, ev, later = []) {
   const saved = await record(env, u, parts, cats, chans, {auto: m.type === 'image'});
   console.log(JSON.stringify({recorded: m.type, entries: saved.length, ms: Date.now() - t0}));
   if (saved.length === 1 && saved[0].dup) return [textMsg('สลิปนี้ป้าจดไว้แล้วจ้ะ'), await entryCard(env, origin, u, saved[0].id)];
-  if (m.type === 'image' && saved.length === 1) {  // a slip: paid in cash; ask the name (unless it went to a shop), then show the card
+  if (m.type === 'image' && saved.length === 1) {  // a slip: paid in cash unless it was paid another way last time; ask the name (unless it went to a shop), then show the card
     const e = saved[0];
-    let cash = e.kind === 'expense' && chans.find(c => c.type === 'cash');
+    let cash = e.kind === 'expense' && (chans.find(c => c.id === e.channel_id) || chans.find(c => c.type === 'cash'));
     if (e.kind === 'expense' && !cash) cash = {id: (await q(env, "INSERT INTO channels (user_id, name, type) VALUES (?, 'เงินสด', 'cash')", u.id).run()).meta.last_row_id};
     const paid = q(env, 'UPDATE entries SET channel_id = ? WHERE id = ? AND user_id = ?', cash ? cash.id : null, e.id, u.id).run();
     const named = ['business', 'unclear'].includes(e.party) && e.note;
     // a clear shop or restaurant name is name enough, and so is one the user has already said is right
     if (named && (e.renamed || settings(u).names?.[e.note] === e.note || (e.party === 'business' && !vagueName(e.note)))) {
       await Promise.all([paid, pendingOf(u) && saveSettings(env, u, {pending: null})]);  // an earlier slip's question would take the next message
-      return [await entryCard(env, origin, u, e.id)];
+      return Promise.all([entryCard(env, origin, u, e.id), askChannel(env, u, [e.id])]).then(msgs => msgs.flat());
     }
     const p = {ids: [e.id], until: Date.now() + 10 * 60e3, ...(named ? {shown: e.note} : {})};
     const [ask] = await Promise.all([askName(env, origin, u, p), saveSettings(env, u, {pending: p}), paid]);
     return [ask];
   }
-  return saved.length ? confirm(env, origin, u, saved, chans) : [textMsg(HELP)];
+  return saved.length ? confirm(env, origin, u, saved) : [textMsg(HELP)];
 }
 
 async function webhook(request, env, ctx) {
@@ -1096,6 +1117,11 @@ function missedAlert(text) {
     if (amount > 0 && !/(คงเหลือ|วงเงิน|balance|available)[^\d]*$/i.test(text.slice(0, m.index))) return {kind: 'expense', amount, note: '', party: 'unknown'};
   }
 }
+// Which payment channel an alert's bank stands for: KBank (money out of the account) is เงินสด, a card is its own channel.
+// The bank's name decides; without one, wording only that bank's alerts use. An unknown bank gives nothing, and is asked about.
+const cashChannel = c => c.type === 'cash', KTC = c => /KTC/i.test(c.name), UOB = c => /UOB/i.test(c.name);
+const BANKS = [[/KBank|\bK ?PLUS|กสิกร/i, cashChannel], [/\bKTC|เคทีซี/i, KTC], [/\bUOB|ยูโอบี/i, UOB], [/จากบัญชี|โอน\/ถอน/, cashChannel], [/บัตรเสริม/, KTC]];
+const bankChannel = (text, chans) => chans.find(BANKS.find(([name]) => name.test(text))?.[1] || (() => false));
 // A payment whose payee isn't clearly a shop is asked about in LINE, as a slip's is: the user's next message names it.
 // One over SHARE_FROM is also asked how much of it was the user's own, and one that landed in อื่นๆ its category.
 // It is a push message (there is no chat to reply in), so only when unsure; a failed push just leaves the name as shown.
@@ -1105,7 +1131,7 @@ async function askAboutAlert(env, origin, u, e) {
   const clear = named && (e.renamed || settings(u).names?.[e.note] === e.note || (e.party === 'business' && !vagueName(e.note)));
   const share = e.kind === 'expense' && e.amount > SHARE_FROM;
   if (clear && !share && !await unsureCategory(env, u, e.id)) return false;
-  const p = {ids: [e.id], until: Date.now() + 60 * 60e3, alert: true, amount: e.amount, named: clear, share, ...(named ? {shown: e.note} : {})};
+  const p = {ids: [e.id], until: Date.now() + 60 * 60e3, alert: true, amount: e.amount, named: clear, share, ...(e.paid ? {paid: true} : {}), ...(named ? {shown: e.note} : {})};
   // A payment over SHARE_FROM (the one the share is asked about) may be a bill split in Bill Splitter, which answers the
   // name and the share: if one matching it is there, it is used straight away; if not, ป้าคีน waits for one
   // (checkBillWait, on the scheduled runs) before asking. Meanwhile the question is open as usual, so the user can still
@@ -1118,7 +1144,7 @@ async function askAboutAlert(env, origin, u, e) {
     return 'wait';
   }
   const ask = await nextStep(env, origin, u, {}, p);  // the first open question: name, share or category
-  return lineApi(env, '/v2/bot/message/push', {to: u.id, messages: [ask]}).then(() => 'asked', err => (console.error(err), false));
+  return lineApi(env, '/v2/bot/message/push', {to: u.id, messages: ask}).then(() => 'asked', err => (console.error(err), false));
 }
 
 // ---------- Bill Splitter (billsplitter-th): the bill the user split for a payment ----------
@@ -1142,8 +1168,8 @@ async function applyBill(env, origin, u, bill) {
   await q(env, `UPDATE entries SET amount = ?${note ? ', note = ?' : ''} WHERE id = ? AND user_id = ?`, amount, ...(note ? [note] : []), id, u.id).run();
   if (note) await categoriseByName(env, u, id, note, (bill.items || []).slice(0, 15).join(', '));
   await saveSettings(env, u, {bills_used: [...(settings(u).bills_used || []), bill.id].slice(-30)});
-  const msg = await nextStep(env, origin, u, {named: true, shared: true, amount});
-  return lineApi(env, '/v2/bot/message/push', {to: u.id, messages: [msg]}).then(() => true, err => (console.error(err), false));
+  const msgs = await nextStep(env, origin, u, {named: true, shared: true, amount});
+  return lineApi(env, '/v2/bot/message/push', {to: u.id, messages: msgs}).then(() => true, err => (console.error(err), false));
 }
 // On each scheduled run: the alert waiting for its bill gets it, or once the wait is over, the questions.
 async function checkBillWait(env, origin, u) {
@@ -1153,19 +1179,20 @@ async function checkBillWait(env, origin, u) {
   if (bill) return applyBill(env, origin, u, bill);
   if (Date.now() < p.wait) return;
   const ask = await nextStep(env, origin, u, {});
-  await lineApi(env, '/v2/bot/message/push', {to: u.id, messages: [ask]}).catch(console.error);
+  await lineApi(env, '/v2/bot/message/push', {to: u.id, messages: ask}).catch(console.error);
 }
 
 // Record one alert's text, then in LINE ask about it if needed, or else show its saved card (after first). Throws when the
 // model fails. ctx: the card is sent after the Shortcut has its answer.
 async function recordAlert(env, origin, u, text, {ctx, first} = {}) {
-  const saved = await record(env, u, [{text}], ...await readLists(env, u.id), {extra: NOTIFY, auto: true, spendOnly: true, missed: missedAlert(text)});
+  const [cats, chans] = await readLists(env, u.id), bank = settings(u).track_channel && bankChannel(text, chans);
+  const saved = await record(env, u, [{text}], cats, chans, {extra: NOTIFY, auto: true, spendOnly: true, missed: missedAlert(text), bank});
   // nothing recorded: which kind of text it was, never the text itself
-  console.log(JSON.stringify({notify: saved.length, ...(saved.length ? {} : {spent: SPENT.test(text), not_spent: NOT_SPENT.test(text), chars: text.length})}));
+  console.log(JSON.stringify({notify: saved.length, bank: bank?.name, ...(saved.length ? {} : {spent: SPENT.test(text), not_spent: NOT_SPENT.test(text), chars: text.length})}));
   const fresh = saved.filter(e => e.id && !e.dup && !('cancelled' in e));
   const asked = fresh.length === 1 && await askAboutAlert(env, origin, u, fresh[0]);
   if (fresh.length && !asked) {
-    const sent = pushSaved(env, origin, u, fresh.map(e => e.id), first).catch(console.error);
+    const sent = pushSaved(env, origin, u, fresh.map(e => e.id), {first, ask: !bank}).catch(console.error);
     ctx ? ctx.waitUntil(sent) : await sent;
   }
   return {saved, asked};
@@ -1246,9 +1273,10 @@ export default {
     try {
       const text = await request.text();
       need(text.length < 1_000_000);
-      const answer = await api(env, u, request.method, url.pathname.slice(5).split('/'), text ? JSON.parse(text) : {}, state);
-      // an entry added in the web app shows its card in LINE too
-      if (request.method === 'POST' && url.pathname === '/api/entries') ctx.waitUntil(pushSaved(env, url.origin, u, [answer.id]).catch(console.error));
+      const body = text ? JSON.parse(text) : {};
+      const answer = await api(env, u, request.method, url.pathname.slice(5).split('/'), body, state);
+      // an entry added in the web app shows its card in LINE too, and asks how it was paid unless that was picked in the app
+      if (request.method === 'POST' && url.pathname === '/api/entries') ctx.waitUntil(pushSaved(env, url.origin, u, [answer.id], {ask: body.channel_id == null}).catch(console.error));
       return Response.json(answer);
     } catch (e) {
       if (e instanceof Bad || e instanceof SyntaxError) return new Response(null, {status: 400});
