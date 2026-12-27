@@ -341,8 +341,8 @@ const readLists = (env, uid) => Promise.all([all(env, 'SELECT * FROM categories 
 
 // Ask the model for entries, validate them, save them. Returns the saved entries.
 // auto: a slip or a forwarded notification, where one payment can arrive twice (a slip and the bank's alert) and a card
-// payment can be cancelled later; extra: more instructions for the model
-async function record(env, u, parts, cats, chans, {extra = '', auto = false, spendOnly = false} = {}) {
+// payment can be cancelled later; extra: more instructions for the model; missed: the entry to use if the model finds none
+async function record(env, u, parts, cats, chans, {extra = '', auto = false, spendOnly = false, missed} = {}) {
   const s = settings(u), now = localNow(s);
   if (!s.track_channel) chans = [];
   const names = kind => cats.filter(c => c.kind === kind).map(c => c.name).join(', ');
@@ -359,7 +359,8 @@ async function record(env, u, parts, cats, chans, {extra = '', auto = false, spe
     + '\'person\' for a person\'s name, \'unknown\' if it doesn\'t say. For a business or an unclear name, `note` is the name as shown, without its branch or location. '
     + 'If there is no amount of money, return an empty list.' + extra;
   const typed = parts.every(p => p.text !== undefined) && parts.map(p => p.text).join('\n');
-  const found = await gemini(env, parts, system);
+  let found = await gemini(env, parts, system);
+  if (missed && !found.some(e => Number(e?.amount) > 0)) found = [missed];
   // Each entry is worked out at the same time as the others, then all are saved in one trip: a long receipt waits for
   // the database twice, not two or three times per item. Returns nothing (not an entry), or what goes in the list saved.
   const plan = async e => {
@@ -1068,10 +1069,25 @@ const NOTIFY = ' This is the text of a phone notification, forwarded automatical
   + 'money received (เงินเข้า, a transfer in) is returned with kind \'income\' so it can be reported, and is not recorded; '
   + 'but a credit card alert (KTC, UOB and other cards: a card number, a merchant, an amount) is always a charge, kind \'expense\', '
   + 'even when it is headed รายการเงินเข้า, as KTC heads its card payments; '
+  + 'a text saying that money left an account (จากบัญชี, โอนเงิน, ถอนเงิน, ชำระเงิน) or that a card was used (มีการใช้บัตร, บัตรเสริม) is always such an alert, '
+  + 'even when it is short, cut off or names no payee: then `note` is \'\' and `party` is \'unknown\'; '
   + 'return an empty list for anything else, such as a chat, a promotion, a balance-only message or an OTP. '
   + '`note` is the payee or payer as shown (a shop without its branch, city or country), otherwise what the alert calls the transaction. '
   + 'If it says an earlier card payment was voided or cancelled, return that one payment with `cancel` true. '
   + 'Return an empty list for a declined payment, a statement or bill reminder, cashback, a refund, points or a promotion.';
+// The model sometimes calls a real payment's alert nothing, above all LINE's banners, which cut a bank's message short and may
+// name no payee; the payment was then lost without a word. If the text itself says money was spent, this is its entry: the
+// amount with no name, so ป้าคีน asks in LINE what it was (and ไม่ต้องจด takes it out if it was nothing).
+const SPENT = /จากบัญชี|บัตรเสริม|มีการใช้|ใช้จ่าย|ใช้บัตร|ชำระ|จ่าย|โอนเงิน|ถอนเงิน|spent|paid|payment|purchase/i;
+const NOT_SPENT = /OTP|รหัส|ไม่สำเร็จ|ปฏิเสธ|ยกเลิก|declined|void|cancel|คืนเงิน|เงินคืน|refund|cashback|เงินเข้าบัญชี|รับโอน|ใบแจ้งยอด|ครบกำหนด|กำหนดชำระ|ขั้นต่ำ|statement|\bdue\b|โปรโมชั่น|ส่วนลด|รับสิทธิ์|รับฟรี/i;
+function missedAlert(text) {
+  if (!SPENT.test(text) || NOT_SPENT.test(text)) return;
+  for (const m of text.matchAll(/(?:฿|THB|บาท)\s*(\d[\d,]*(?:\.\d+)?)|(\d[\d,]*(?:\.\d+)?)\s*(?:บาท|฿|THB|baht)/gi)) {
+    const amount = Number((m[1] || m[2]).replaceAll(',', ''));
+    // what is left in the account or on the card isn't what was spent
+    if (amount > 0 && !/(คงเหลือ|วงเงิน|balance|available)[^\d]*$/i.test(text.slice(0, m.index))) return {kind: 'expense', amount, note: '', party: 'unknown'};
+  }
+}
 // A payment whose payee isn't clearly a shop is asked about in LINE, as a slip's is: the user's next message names it.
 // One over SHARE_FROM is also asked how much of it was the user's own, and one that landed in อื่นๆ its category.
 // It is a push message (there is no chat to reply in), so only when unsure; a failed push just leaves the name as shown.
@@ -1134,8 +1150,9 @@ async function checkBillWait(env, origin, u) {
 
 // Record one alert's text and ask about it in LINE if needed. Throws when the model fails.
 async function recordAlert(env, origin, u, text) {
-  const saved = await record(env, u, [{text}], ...await readLists(env, u.id), {extra: NOTIFY, auto: true, spendOnly: true});
-  console.log(JSON.stringify({notify: saved.length}));
+  const saved = await record(env, u, [{text}], ...await readLists(env, u.id), {extra: NOTIFY, auto: true, spendOnly: true, missed: missedAlert(text)});
+  // nothing recorded: which kind of text it was, never the text itself
+  console.log(JSON.stringify({notify: saved.length, ...(saved.length ? {} : {spent: SPENT.test(text), not_spent: NOT_SPENT.test(text), chars: text.length})}));
   const fresh = saved.filter(e => e.id && !e.dup && !('cancelled' in e));
   return {saved, asked: fresh.length === 1 && await askAboutAlert(env, origin, u, fresh[0])};
 }

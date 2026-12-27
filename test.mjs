@@ -445,6 +445,18 @@ try {
   entries = [{kind: 'expense', amount: 6000, category: 'อื่นๆ', note: 'ค่าเช่า', party: 'person'}];
   assert.deepEqual(await hook2(link, {text: 'โอนเงิน 6,000.00 บาท'}), [200, 'ไม่จด ฿6,000 (เกิน ฿5,000)']);
   assert.equal((await api(t1, 'GET', 'state')).entries.filter(e => e.note === 'ค่าเช่า').length, 0);
+  // the model finds nothing in a bank's cut-off banner that says money was spent: recorded anyway, and asked about in LINE
+  entries = [];
+  let missFrom = pushes.length;
+  assert.equal((await hook2(link, {text: 'KBank Live\nคงเหลือ 9,000.00 บาท จำนวนเงิน 48.50 บาท จากบัญชี X-1234'}))[1], 'ป้าจดแล้ว: -฿48.5  (อื่นๆ) · ป้าถามต่อใน LINE นะ');
+  const missedQ = pushes.slice(missFrom).find(p => /ค่าอะไรจ๊ะ/.test(JSON.stringify(p)));
+  assert.ok(missedQ);
+  await hook({type: 'postback', postback: {data: missedQ.messages[0].quickReply.items.at(-1).action.data}});  // ไม่ต้องจด
+  // but not a code, a declined payment, a bill reminder, an offer or a chat about money
+  for (const text of ['รหัส OTP 123456 ชำระเงิน 48.00 บาท', 'บัตรเสริม รายการ 48.00 บาท ไม่สำเร็จ', 'ครบกำหนดชำระ 4,800.00 บาท', 'ใช้จ่ายครบ 800 บาท รับส่วนลด', 'แม่: ข้าว 48 บาท']) {
+    assert.deepEqual(await hook2(link, {text}), [200, ''], text);
+  }
+  assert.ok(!(await api(t1, 'GET', 'state')).entries.some(e => e.amount === 48.5 || e.amount === 48));
   // a card's void alert takes the payment out again
   entries = [{kind: 'expense', amount: 250, category: 'อาหาร', note: 'ร้านข้าวมันไก่', cancel: true}];
   assert.equal((await hook2(link, {text: 'VOID 250.00 บาท ร้านข้าวมันไก่'}))[1], 'ป้าลบรายการที่ยกเลิกแล้ว: -฿250 ร้านข้าวมันไก่');
