@@ -612,6 +612,14 @@ async function entryCard(env, origin, u, id) {
   return flex(`จด${e.kind === 'expense' ? 'รายจ่าย' : 'รายรับ'}แล้ว: ${e.note} ${money(s, e.amount)}`, [savedCard(origin, s, e, await appUrl(env, origin, u.id, `&edit=${id}`))]);
 }
 
+// Entries recorded without the chat (a bank alert, or added in the web app): their saved cards sent to LINE, after first,
+// as one push message, which is what counts toward the official account's monthly limit. A failed push is only logged.
+async function pushSaved(env, origin, u, ids, first = []) {
+  const cards = await Promise.all(ids.slice(0, 5 - first.length).map(id => entryCard(env, origin, u, id)));  // LINE takes 5 at a time
+  const short = settings(u).confirm === 'text';
+  await lineApi(env, '/v2/bot/message/push', {to: u.id, messages: [...first, ...cards.map(c => short && c.altText ? textMsg(c.altText) : c)]});
+}
+
 // Short all-capitals names that really are well-known brands, so vagueName leaves them alone.
 const KNOWN_SHORT = new Set(['7-11', 'KFC', 'MK', 'BTS', 'MRT', 'ARL', 'PTT', 'AIS', 'DTAC', 'TRUE', 'CP', 'OR', 'GAP', 'H&M', 'S&P', 'ZARA', 'IKEA', 'TOPS', 'BIG C', 'LOTUS', 'MAX', 'GRAB', 'LINE', 'MEA', 'PEA', 'MWA', 'PWA', '3BB', 'KTC', 'UOB', 'SCB', 'AIA', 'ZEN', 'MBK']);
 // The model can call anything on a slip a business, so names that say nothing about the place are caught here as well:
@@ -1148,13 +1156,19 @@ async function checkBillWait(env, origin, u) {
   await lineApi(env, '/v2/bot/message/push', {to: u.id, messages: [ask]}).catch(console.error);
 }
 
-// Record one alert's text and ask about it in LINE if needed. Throws when the model fails.
-async function recordAlert(env, origin, u, text) {
+// Record one alert's text, then in LINE ask about it if needed, or else show its saved card (after first). Throws when the
+// model fails. ctx: the card is sent after the Shortcut has its answer.
+async function recordAlert(env, origin, u, text, {ctx, first} = {}) {
   const saved = await record(env, u, [{text}], ...await readLists(env, u.id), {extra: NOTIFY, auto: true, spendOnly: true, missed: missedAlert(text)});
   // nothing recorded: which kind of text it was, never the text itself
   console.log(JSON.stringify({notify: saved.length, ...(saved.length ? {} : {spent: SPENT.test(text), not_spent: NOT_SPENT.test(text), chars: text.length})}));
   const fresh = saved.filter(e => e.id && !e.dup && !('cancelled' in e));
-  return {saved, asked: fresh.length === 1 && await askAboutAlert(env, origin, u, fresh[0])};
+  const asked = fresh.length === 1 && await askAboutAlert(env, origin, u, fresh[0]);
+  if (fresh.length && !asked) {
+    const sent = pushSaved(env, origin, u, fresh.map(e => e.id), first).catch(console.error);
+    ctx ? ctx.waitUntil(sent) : await sent;
+  }
+  return {saved, asked};
 }
 // Alerts the model was too busy for, tried again on each scheduled run; given up after 6 hours. A payment recorded this
 // way is told in LINE (the Shortcut showed "try again" at the time), unless a question about it already went.
@@ -1162,12 +1176,7 @@ async function retryAlerts(env, origin, u) {
   const left = [];
   for (const a of settings(u).alert_retry) {
     try {
-      const {saved, asked} = await recordAlert(env, origin, u, a.text);
-      const done = saved.filter(e => e.id && !e.dup && !('cancelled' in e));
-      if (done.length && !asked) {
-        await lineApi(env, '/v2/bot/message/push', {to: u.id, messages: [textMsg('ป้าจดแจ้งเตือนที่ค้างไว้ให้แล้วจ้ะ\n'
-          + done.map(e => `-${money(settings(u), e.amount)} ${e.note} (${e.category})`).join('\n'))]}).catch(console.error);
-      }
+      await recordAlert(env, origin, u, a.text, {first: [textMsg('ป้าจดแจ้งเตือนที่ค้างไว้ให้แล้วจ้ะ')]});
     } catch (e) {
       console.error(e);
       if (Date.now() - a.at < 6 * 3600e3) left.push(a);
@@ -1176,7 +1185,7 @@ async function retryAlerts(env, origin, u) {
   await saveSettings(env, u, {alert_retry: left});
 }
 
-async function notify(request, env, url) {
+async function notify(request, env, url, ctx) {
   const key = url.searchParams.get('k') || (request.headers.get('Authorization') || '').replace(/^Bearer /, '');
   const u = request.method === 'POST' && key.includes('.') && await early(env, () => getUser(env, key.slice(0, key.lastIndexOf('.'))));
   const s = u && settings(u), a = enc.encode(s?.notify_key || ''), b = enc.encode(key);
@@ -1197,7 +1206,7 @@ async function notify(request, env, url) {
   const noted = saveSettings(env, u, {last_notify: {hash, at: Date.now()}}).catch(console.error);  // saved while the alert is read
   let saved, asked;
   try {
-    [{saved, asked}] = await Promise.all([recordAlert(env, url.origin, u, text), noted]);
+    [{saved, asked}] = await Promise.all([recordAlert(env, url.origin, u, text, {ctx}), noted]);
   } catch (e) {
     await noted;
     console.error(e);
@@ -1225,7 +1234,7 @@ export default {
     // the webhook answers LINE and starts the typing dots first, and checks the schema before its own work
     if (request.method === 'POST' && url.pathname === '/webhook') return webhook(request, env, ctx);
     if (!url.pathname.startsWith('/api/')) return new Response('not found', {status: 404});
-    if (url.pathname === '/api/notify') return notify(request, env, url);
+    if (url.pathname === '/api/notify') return notify(request, env, url, ctx);
     const uid = await checkToken(env, (request.headers.get('Authorization') || '').replace(/^Bearer /, ''));
     // opening the app reads its data alongside the user: one wait for the database instead of two
     const state = uid && request.method === 'GET' && url.pathname === '/api/state' ? early(env, () => readState(env, uid)) : null;
@@ -1237,7 +1246,10 @@ export default {
     try {
       const text = await request.text();
       need(text.length < 1_000_000);
-      return Response.json(await api(env, u, request.method, url.pathname.slice(5).split('/'), text ? JSON.parse(text) : {}, state));
+      const answer = await api(env, u, request.method, url.pathname.slice(5).split('/'), text ? JSON.parse(text) : {}, state);
+      // an entry added in the web app shows its card in LINE too
+      if (request.method === 'POST' && url.pathname === '/api/entries') ctx.waitUntil(pushSaved(env, url.origin, u, [answer.id]).catch(console.error));
+      return Response.json(answer);
     } catch (e) {
       if (e instanceof Bad || e instanceof SyntaxError) return new Response(null, {status: 400});
       throw e;
