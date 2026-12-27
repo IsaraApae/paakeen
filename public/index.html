@@ -487,7 +487,7 @@ const EN = {
   'ป้าจะจัดหมวดตามรายการเก่าๆ ที่หลานเคยจด': 'Reuses the category you gave the same item before.',
   'จดประจำ': 'Recurring entries', 'เพิ่มรายการจดประจำ': 'Add recurring entry', 'ช่องทางชำระเงิน': 'Payment channels',
   'ติดตามช่องทางชำระเงิน': 'Track payment channel',
-  'ป้าจะถามใน LINE ทุกบิลว่าจ่ายด้วยช่องทางไหน โดยใส่ช่องทางที่ใช้ครั้งก่อนไว้ให้ก่อน ถ้าพิมพ์ช่องทางมาในข้อความ หรือเลือกไว้ในแอปแล้ว ป้าจะไม่ถาม': 'The bot asks in LINE how every bill was paid, with the channel used last time filled in. It does not ask when you say the channel in your message or pick it in the app.',
+  'ป้าจะถามใน LINE ทุกบิลว่าจ่ายด้วยช่องทางไหน โดยใส่ช่องทางที่ใช้ครั้งก่อนไว้ให้ก่อน ถ้าพิมพ์ช่องทางมาในข้อความ หรือเลือกไว้ในแอปแล้ว ป้าจะไม่ถาม แจ้งเตือนจากธนาคารป้าใส่ให้เอง: KBank เป็นเงินสด KTC เป็น KTC และ UOB เป็น UOB': 'The bot asks in LINE how every bill was paid, with the channel used last time filled in. It does not ask when you say the channel in your message or pick it in the app. Bank alerts are filled in by themselves: KBank as cash, KTC as KTC and UOB as UOB.',
   'เพิ่มช่องทาง': 'Add channel', 'บัตรเครดิต': 'Credit cards', 'เพิ่มบัตรเครดิต': 'Add credit card', 'ชื่อบัตร': 'Card name', 'เงินสด': 'Cash', 'ไม่ระบุ': 'Not set',
   'ยอดตามช่องทาง': 'Charged per payment channel', 'สลิปที่ส่งมาจะจดเป็นเงินสดไว้ก่อน ถ้าชื่อบนสลิปไม่ชัดว่าเป็นร้านอะไร ป้าจะถามชื่อรายการ แล้วจัดหมวดให้เองจากชื่อ': 'Slips are recorded as cash at first. If the name on a slip does not clearly say what the place is, the bot asks for a name, then picks the category from it.', 'ข้อความยืนยันหลังจด': 'Confirmation message', 'การ์ด': 'Card', 'ข้อความสั้น': 'Short text',
   'การแจ้งเตือน': 'Reminders', 'เตือนจดประจำวัน': 'Daily reminder', 'ปิด': 'Off',
@@ -1364,7 +1364,7 @@ const VIEWS = {
       ${chans(c => c.type !== 'card')}
       ${S.channels.length < 10 ? `<button class="row tap link" onclick="addChannel('other')">${I.plus}<span>เพิ่มช่องทาง</span></button>` : ''}
     </div>
-    <p class="foot">ป้าจะถามใน LINE ทุกบิลว่าจ่ายด้วยช่องทางไหน โดยใส่ช่องทางที่ใช้ครั้งก่อนไว้ให้ก่อน ถ้าพิมพ์ช่องทางมาในข้อความ หรือเลือกไว้ในแอปแล้ว ป้าจะไม่ถาม</p>
+    <p class="foot">ป้าจะถามใน LINE ทุกบิลว่าจ่ายด้วยช่องทางไหน โดยใส่ช่องทางที่ใช้ครั้งก่อนไว้ให้ก่อน ถ้าพิมพ์ช่องทางมาในข้อความ หรือเลือกไว้ในแอปแล้ว ป้าจะไม่ถาม แจ้งเตือนจากธนาคารป้าใส่ให้เอง: KBank เป็นเงินสด KTC เป็น KTC และ UOB เป็น UOB</p>
 
     <div class="sect"><span>บัตรเครดิต</span></div>
     <div class="group">

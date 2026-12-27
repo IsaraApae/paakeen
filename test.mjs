@@ -474,13 +474,31 @@ try {
   const nextPush = async n => { for (let i = 0; i < 50 && pushes.length <= n; i++) await sleep(100); return pushes[n].messages; };
   const ways = async () => { const st = await api(t1, 'GET', 'state'); return e => st.channels.find(c => c.id === st.entries.find(e).channel_id)?.name; };
   let at = pushes.length;
-  entries = [{kind: 'expense', amount: 91, category: 'อาหาร', note: 'Sizzler', party: 'business', channel: 'UOB'}];
-  await hook2(link, {text: 'มีการใช้บัตร UOB THB 91.00 Sizzler'});
+  entries = [{kind: 'expense', amount: 91, category: 'อาหาร', note: 'Sizzler', party: 'business'}];
+  await hook2(link, {text: 'จ่าย THB 91.00 Sizzler'});
   let paidQ = await nextPush(at);
   assert.equal(paidQ.length, 2);  // the card and the question, in one push message
-  assert.match(paidQ[1].text, /ช่องทางไหน.*UOB/);
+  assert.match(paidQ[1].text, /^จ่ายด้วยช่องทางไหนจ๊ะ\?$/);
   await pickChannel(paidQ, 'KTC');
   assert.equal((await ways())(e => e.amount === 91), 'KTC');
+  // a known bank says how it was paid, whatever the model or the last time says, and isn't asked about
+  for (const [text, amount, want] of [['KTC\nบัตร 1234 THB 71.00 Sizzler', 71, 'KTC'], ['มีการใช้งานบัตรยูโอบี THB 72.00 Sizzler', 72, 'UOB'], ['KBank Live\n73.00 บาท จากบัญชี X-1 ไปยัง KTC', 73, 'เงินสด'],
+    ['รายการ 74.00 บาท จากบัญชี X-1', 74, 'เงินสด'], ['บัตรเสริม 75.00 บาท Sizzler', 75, 'KTC']]) {
+    at = pushes.length;
+    entries = [{kind: 'expense', amount, category: 'อาหาร', note: 'Sizzler', party: 'business', channel: 'UOB'}];
+    await hook2(link, {text});
+    assert.equal((await nextPush(at)).length, 1, text);
+    assert.equal((await ways())(e => e.amount === amount), want, text);
+  }
+  // the same for one that is named in LINE first: that name's last channel (KTC) doesn't replace the bank's
+  entries = [{kind: 'expense', amount: 76, category: 'อาหาร', note: '', party: 'unknown'}];
+  await hook2(link, {text: 'KBank Live 76.00 บาท จากบัญชี X-1'});
+  await api(t1, 'POST', 'entries', {ts: '2026-01-03 10:00', kind: 'expense', amount: 77, note: 'Sizzler', channel_id: (await api(t1, 'GET', 'state')).channels.find(c => c.name === 'KTC').id});
+  paidQ = await say('Sizzler');
+  assert.equal(paidQ.length, 1);
+  assert.equal((await ways())(e => e.amount === 76), 'เงินสด');
+  await api(t1, 'POST', 'entries', {ts: '2026-01-03 10:00', kind: 'expense', amount: 78, note: 'Sizzler', channel_id: (await api(t1, 'GET', 'state')).channels.find(c => c.name === 'KTC').id});
+  await sleep(300);
   // a slip paid to the same shop: last time's channel instead of cash, and asked
   entries = [{kind: 'expense', amount: 92, category: 'อาหาร', note: 'Sizzler', party: 'business'}];
   paidQ = await hook({type: 'message', message: {type: 'image', id: '60'}});
